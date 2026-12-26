@@ -338,7 +338,7 @@ void Usage() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+static int Main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
     if (argc < 2) {
         Usage();
@@ -375,4 +375,13 @@ int main(int argc, char** argv) {
 
     Usage();
     return 2;
+}
+
+int main(int argc, char** argv) {
+    try {
+        return Main(argc, argv);
+    } catch (const std::exception& e) { // std::stod / stoi on a bad number
+        std::fprintf(stderr, "bad argument (%s)\n", e.what());
+        return 2;
+    }
 }

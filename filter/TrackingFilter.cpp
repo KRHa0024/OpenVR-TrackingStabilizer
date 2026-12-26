@@ -107,8 +107,12 @@ void TrackingFilter::Reset(double t, const char* reason) {
     offsetActive_ = false;
     body_.Reset();
     hand_.Reset();
+    leg_.Reset();
     bodyActive_ = false;
     handActive_ = false;
+    legActive_ = false;
+    outlierEpisode_ = false;
+    returnStart_ = -1;
 }
 
 bool TrackingFilter::ShortIntervalsSince(double since, int atLeast) const {
@@ -131,20 +135,38 @@ void TrackingFilter::EnterHold(double t, const char* reason, double lostSince) {
         resetSeen_ = false; // new loss episode
         holdRotation_ = lastRotation_;
         rotationT_ = lighthouseRotationT_ = lastInputT_;
-        imuEpisode_ = false;
+        imuEpisode_ = outlierEpisode_ = false;
+        returnStart_ = -1;
+        leg_.BeginLoss();
         bodyUpdateT_ = t;
+        estimateT_ = -1;
         bodyAnchored_ = bodyRejected_ = false;
+        body_.BeginLoss(t,{hold_.x,hold_.y,hold_.z});
         hand_.BeginLoss({hold_.x,hold_.y,hold_.z},lastRotation_,t,lostSince >= 0 ? lostSince : t);
     }
     // From SUSPECT / PROBATION the hold position is already set.
     SetState(State::Hold, t, reason);
 }
 
+bool TrackingFilter::MayFollow(const math::Vec& estimate, double distance, double near, double t) {
+    const double dt = t - estimateT_;
+    if (estimateT_ < 0 || dt > .1 || math::Length(estimate-lastEstimate_) > .02 + 5*dt) estimateSince_ = t;
+    lastEstimate_ = estimate;
+    estimateT_ = t;
+    return distance <= near || t - estimateSince_ >= .5;
+}
+
+double TrackingFilter::FollowStep(double distance, double speed, double t) const {
+    speed += std::min(1.5, 4*std::max(0.0, distance-.1));
+    return std::min(.05, speed*std::max(0.0, t-bodyUpdateT_));
+}
+
 void TrackingFilter::UpdateBodyHold(double t) {
     bodyActive_ = false;
-    if (!cfg_.body.enabled || bodyRejected_) return;
+    if (!cfg_.body.enabled) return;
     math::Vec estimate;
-    if (body_.Predict(t, holdRotation_, rotationT_, &estimate)) {
+    const bool predicted = !bodyRejected_ && body_.Predict(t, holdRotation_, rotationT_, &estimate);
+    if (predicted) {
         // Limit movement both at model entry and when a reference returns. A rejected
         // estimate freezes the current output instead of jumping back to the loss origin.
         const math::Vec current{hold_.x,hold_.y,hold_.z};
@@ -157,9 +179,19 @@ void TrackingFilter::UpdateBodyHold(double t) {
         estimate = estimate+bodyBias_;
         const auto delta = estimate-current;
         const double distance = math::Length(delta);
-        if (distance <= .35) {
-            const double step = std::min(.05, 1.5*std::max(0.0,t-bodyUpdateT_));
+        if (MayFollow(estimate,distance,.35,t)) {
+            const double step = FollowStep(distance,1.5,t);
             const auto next = current + delta*(distance > step && distance > 0 ? step/distance : 1.0);
+            hold_ = {next.x,next.y,next.z};
+            bodyActive_ = true;
+        }
+    } else if (const math::Vec current{hold_.x,hold_.y,hold_.z}; body_.Follow(t, current, &estimate)) {
+        // No rotation to go by, or no fit: only keep the waist within a torso's length of the neck.
+        const auto delta = estimate-current;
+        const double distance = math::Length(delta);
+        if (MayFollow(estimate,distance,.35,t)) {
+            const double step = FollowStep(distance,1.5,t);
+            const auto next = current + delta*(distance > step ? step/distance : 1.0);
             hold_ = {next.x,next.y,next.z};
             bodyActive_ = true;
         }
@@ -174,12 +206,13 @@ void TrackingFilter::UpdateHandHold(double t) {
         const math::Vec current{hold_.x,hold_.y,hold_.z};
         const auto delta = estimate-current;
         const double distance = math::Length(delta);
-        if (distance <= .35) {
-            const double step = std::min(.05,1.5*std::max(0.0,t-bodyUpdateT_));
+        if (MayFollow(estimate,distance,.35,t)) {
+            const double step = FollowStep(distance,1.5,t);
             auto next = current+delta*(distance > step && distance > 0 ? step/distance : 1.0);
             const auto arm = next-shoulder;
             const double reach = math::Length(arm);
-            if (reach > cfg_.hand.armReach) next = shoulder+arm*(cfg_.hand.armReach/reach);
+            // A hand left behind by the body is out of reach already, and walks back into it.
+            if (reach > hand_.ArmReach() && math::Length(current-shoulder) <= hand_.ArmReach()+step) next = shoulder+arm*(hand_.ArmReach()/reach);
             // If reach and continuity cannot both be met, retain position hold.
             if (math::Length(next-current) <= step+1e-9) {
                 hold_ = {next.x,next.y,next.z};
@@ -188,6 +221,50 @@ void TrackingFilter::UpdateHandHold(double t) {
         }
     }
     bodyUpdateT_ = t;
+}
+
+void TrackingFilter::UpdateLegHold(double t) {
+    legActive_ = false;
+    const math::Vec current{hold_.x,hold_.y,hold_.z};
+    math::Vec estimate;
+    if (cfg_.leg.enabled && leg_.Predict(t,current,&estimate)) {
+        const auto delta = estimate-current;
+        const double distance = math::Length(delta);
+        if (MayFollow(estimate,distance,.5,t)) {
+            const double step = FollowStep(distance,2.5,t); // a brisk step
+            const auto next = current+delta*(distance > step ? step/distance : 1.0);
+            hold_ = {next.x,next.y,next.z};
+            legActive_ = true;
+        }
+    }
+    bodyUpdateT_ = t;
+}
+
+void TrackingFilter::RefuseTrackedPose(double t) {
+    RefusePose();
+    math::Vec place;
+    if (outlier_.FlightStart(t, &place)) returnStart_ = t;
+}
+
+void TrackingFilter::UpdateReturnHold(const math::Vec& place, double t) {
+    bodyActive_ = handActive_ = legActive_ = false;
+    const math::Vec current{hold_.x,hold_.y,hold_.z};
+    const auto delta = place-current;
+    const double distance = math::Length(delta), step = FollowStep(distance,3,t);
+    const auto next = current+delta*(distance > step ? step/distance : 1.0);
+    hold_ = {next.x,next.y,next.z};
+    // There: a leg model takes over. A hand or waist keeps its place beside the neck for a while (their models
+    // have no fit to go on: they were watching the device leave).
+    if ((distance <= step && cfg_.leg.enabled) || t-returnStart_ > 3) returnStart_ = -1, leg_.BeginLoss();
+    bodyUpdateT_ = t;
+}
+
+void TrackingFilter::UpdateModelHold(double t) {
+    math::Vec place;
+    if (returnStart_ >= 0 && outlier_.FlightStart(t,&place)) UpdateReturnHold(place,t);
+    else if (cfg_.body.enabled) UpdateBodyHold(t);
+    else if (cfg_.leg.enabled) UpdateLegHold(t);
+    else UpdateHandHold(t);
 }
 
 // The rotation output while the position is held (model path). Every usable input carries a real
@@ -223,10 +300,7 @@ vr::DriverPose_t TrackingFilter::HoldPose(const vr::DriverPose_t& in, double t) 
     imuActive_ = false;
     AcceptRotation(in, t);
     UseImuRotation(t);
-    if (ModelEnabled() && state_ != State::Suspect) {
-        if (cfg_.body.enabled) UpdateBodyHold(t);
-        else UpdateHandHold(t);
-    }
+    if ((ModelEnabled() || returnStart_ >= 0) && state_ != State::Suspect) UpdateModelHold(t);
     // An invalid input (lighthouse's reset pose) carries nothing usable: start from the last valid one.
     vr::DriverPose_t out = IsUsable(in) || !haveValid_ ? in : lastValid_;
     SetFromWorld(out, hold_);
@@ -402,12 +476,16 @@ vr::DriverPose_t TrackingFilter::Process(const vr::DriverPose_t& in, double t) {
     if (haveInput_ && t - lastInputT_ < cfg_.shortInterval) shortTimes_.push_back(t);
     while (!shortTimes_.empty() && shortTimes_.front() < t - 1.0) shortTimes_.pop_front();
 
-    const bool good = IsGood(in);
+    // A pose the body cannot have counts as lost, whatever lighthouse says about it.
+    const char* implausible = outlier_.Check(in, t);
+    const bool good = IsGood(in) && !implausible;
     bodyActive_ = false;
+    legActive_ = false;
     handActive_ = false;
     imuActive_ = false;
     if (cfg_.body.enabled && state_ == State::Tracking && good) body_.Observe(in,t);
     if (cfg_.hand.enabled && state_ == State::Tracking && good) hand_.Observe(in,t);
+    if (cfg_.leg.enabled && state_ == State::Tracking && good) leg_.Observe(in,t);
     vr::DriverPose_t out = in;
 
     // A loss during which lighthouse reset tracking (it sends one invalid pose, then nothing)
@@ -421,7 +499,8 @@ vr::DriverPose_t TrackingFilter::Process(const vr::DriverPose_t& in, double t) {
             // Nothing trustworthy to hold yet (e.g. right after power-on): pass through, but never
             // as a valid pose at the placeholder origin.
             if (trusted_) {
-                EnterHold(t, IsUsable(in) ? "result not OK" : "pose invalid");
+                EnterHold(t, implausible ? implausible : IsUsable(in) ? "result not OK" : "pose invalid");
+                if (implausible) RefuseTrackedPose(t);
                 out = HoldPose(in, t);
             } else if (in.poseIsValid && AtDriverOrigin(in)) {
                 out.poseIsValid = false;
@@ -432,8 +511,12 @@ vr::DriverPose_t TrackingFilter::Process(const vr::DriverPose_t& in, double t) {
             holdStart_ = t;
             resetSeen_ = false;
             holdRotation_ = lastRotation_; rotationT_ = lighthouseRotationT_ = lastInputT_; bodyUpdateT_ = t;
-            imuEpisode_ = false;
+            estimateT_ = -1;
+            imuEpisode_ = outlierEpisode_ = false;
+            returnStart_ = -1;
+            leg_.BeginLoss();
             bodyAnchored_ = bodyRejected_ = false;
+            body_.BeginLoss(t,{hold_.x,hold_.y,hold_.z});
             hand_.BeginLoss({hold_.x,hold_.y,hold_.z},lastRotation_,t,t);
             SetState(State::Suspect, t, "optical cadence stopped");
             out = HoldPose(in, t);
@@ -444,7 +527,8 @@ vr::DriverPose_t TrackingFilter::Process(const vr::DriverPose_t& in, double t) {
 
     case State::Suspect:
         if (!good) {
-            SetState(State::Hold, t, IsUsable(in) ? "result not OK" : "pose invalid");
+            SetState(State::Hold, t, implausible ? implausible : IsUsable(in) ? "result not OK" : "pose invalid");
+            if (implausible) RefusePose();
             out = HoldPose(in, t);
         } else if (ShortIntervalsSince(t - cfg_.suspectWindow, 2) || t - stateSince_ > cfg_.suspectMax) {
             blendFrom_ = hold_;
@@ -472,7 +556,8 @@ vr::DriverPose_t TrackingFilter::Process(const vr::DriverPose_t& in, double t) {
 
     case State::Probation:
         if (!good) {
-            SetState(State::Hold, t, "lost during probation");
+            SetState(State::Hold, t, implausible ? implausible : "lost during probation");
+            if (implausible) RefusePose();
             out = HoldPose(in, t);
         } else if (haveInput_ && t - lastInputT_ > cfg_.resetGap) {
             probationStart_ = t; // probation asks for an unbroken run of good poses
@@ -496,7 +581,8 @@ vr::DriverPose_t TrackingFilter::Process(const vr::DriverPose_t& in, double t) {
 
     case State::Blend:
         if (!good) {
-            EnterHold(t, "lost during blend");
+            EnterHold(t, implausible ? implausible : "lost during blend");
+            if (implausible) RefuseTrackedPose(t);
             out = HoldPose(in, t);
         } else if (t - blendStart_ >= cfg_.blend) {
             SetState(State::Tracking, t, "blend done");
@@ -539,9 +625,9 @@ vr::DriverPose_t TrackingFilter::Process(const vr::DriverPose_t& in, double t) {
 }
 
 bool TrackingFilter::Emit(double t, vr::DriverPose_t* out) {
-    // A device whose updates stop without an invalid pose first: hold it (model path), but only after
-    // a real pause; a USB / radio stall of a few tens of ms is not a loss.
-    if (ModelEnabled() && (state_ == State::Tracking || state_ == State::Blend) && trusted_ &&
+    // A device whose updates stop without an invalid pose first: hold it, but only after a real pause;
+    // a USB / radio stall of a few tens of ms is not a loss.
+    if ((state_ == State::Tracking || state_ == State::Blend) && trusted_ &&
         haveInput_ && t-lastInputT_ > cfg_.resetGap) EnterHold(t,"pose stream stopped",lastInputT_); // lost since the last update
     if (state_ == State::Tracking || state_ == State::Blend || !haveValid_) return false;
     // Wait for a pause in the stream, except after lighthouse's reset pose: nothing follows it.
@@ -550,10 +636,7 @@ bool TrackingFilter::Emit(double t, vr::DriverPose_t* out) {
     if (!haveInput_ || t - lastInputT_ > cfg_.resetGap) resetSeen_ = true; // lighthouse stopped sending: it reset tracking
     imuActive_ = false;
     UseImuRotation(t);
-    if (state_ != State::Suspect) {
-        if (cfg_.hand.enabled) UpdateHandHold(t);
-        else UpdateBodyHold(t);
-    }
+    if (state_ != State::Suspect) UpdateModelHold(t);
     *out = lastValid_;
     SetFromWorld(*out, hold_);
     // The held rotation (the model's / the IMU's), or the one last output (smoothed), not lastValid_'s
@@ -566,7 +649,12 @@ bool TrackingFilter::Emit(double t, vr::DriverPose_t* out) {
         out->vecAngularAcceleration[i] = 0;
     }
     out->poseTimeOffset = 0;
-    lastOut_ = hold_;
+    if (cfg_.smoothing > 0) {
+        // Same smoothing as Process gives a held pose, so the output does not step when the two hand over.
+        Smooth(*out, t);
+        for (int i = 0; i < 3; ++i) out->vecVelocity[i] = out->vecAngularVelocity[i] = smoothVel_[i] = smoothAngVel_[i] = 0;
+    }
+    lastOut_ = ToWorld(*out);
     lastRotation_ = math::WorldRotation(*out);
     if (cfg_.holdReportsValid) {
         out->poseIsValid = true;

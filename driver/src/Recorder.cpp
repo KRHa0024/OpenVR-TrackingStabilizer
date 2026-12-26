@@ -56,9 +56,12 @@ bool Recorder::Start(const std::filesystem::path& dir, std::string_view label, s
     std::string name = stamp;
     const std::string safe = SanitizeLabel(label);
     if (!safe.empty()) name += "_" + safe;
-    const std::filesystem::path path = dir / (name + ".otsrec");
+    std::filesystem::path path = dir / (name + ".otsrec");
+    for (int n = 2; n < 100 && std::filesystem::exists(path, ec); ++n) // two recordings within one second
+        path = dir / (name + "-" + std::to_string(n) + ".otsrec");
 
-    FILE* f = _wfopen(path.c_str(), L"wb");
+    FinishFile(); // left open when the last recording stopped on a write error
+    FILE* f = _wfopen(path.c_str(), L"wbx");
     if (!f) {
         if (outPathOrError) *outPathOrError = "cannot open " + Utf8(path);
         return false;
@@ -84,6 +87,7 @@ bool Recorder::Start(const std::filesystem::path& dir, std::string_view label, s
     }
     seenDevices_.store(0);
     bytesWritten_.store(sizeof(header));
+    writeFailed_ = false;
     file_ = f;
     path_ = Utf8(path);
     qpcStart_ = header.qpcStart;
@@ -97,7 +101,12 @@ bool Recorder::Start(const std::filesystem::path& dir, std::string_view label, s
 
 void Recorder::Stop() {
     std::lock_guard life(lifecycleMutex_);
-    if (!recording_.exchange(false)) return;
+    recording_ = false;
+    FinishFile();
+}
+
+void Recorder::FinishFile() {
+    if (!file_) return;
     {
         std::lock_guard lock(mutex_);
         stopRequested_ = true;
@@ -123,6 +132,7 @@ Recorder::Stats Recorder::GetStats() {
         s.dropped = dropped_;
     }
     s.bytesWritten = bytesWritten_.load();
+    s.writeFailed = writeFailed_.load();
     if (s.recording) {
         LARGE_INTEGER f;
         QueryPerformanceFrequency(&f);
@@ -207,8 +217,14 @@ void Recorder::PushImu(uint32_t deviceIndex, const void* samples, uint32_t count
 
 void Recorder::Flush(std::vector<uint8_t>& buf) {
     if (buf.empty()) return;
-    fwrite(buf.data(), 1, buf.size(), file_);
-    bytesWritten_.fetch_add(buf.size());
+    if (!writeFailed_) {
+        const size_t n = fwrite(buf.data(), 1, buf.size(), file_);
+        bytesWritten_.fetch_add(n);
+        if (n != buf.size()) { // disk full: keep what is there and say so instead of pretending to record
+            writeFailed_ = true;
+            recording_ = false;
+        }
+    }
     buf.clear();
 }
 

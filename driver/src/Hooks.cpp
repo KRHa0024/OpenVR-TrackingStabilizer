@@ -92,6 +92,7 @@ bool HookFunction(void* target, void* detour, void** original, const char* what)
     if (st != MH_OK) {
         DriverLog("hook %s: MH_EnableHook failed: %s", what, MH_StatusToString(st));
         MH_RemoveHook(target);
+        *original = nullptr; // its trampoline is gone
         return false;
     }
     DriverLog("hook %s: installed at %p", what, target);

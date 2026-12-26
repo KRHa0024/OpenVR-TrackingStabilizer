@@ -6,7 +6,7 @@ struct HandConfig {
     bool enabled = false;
     int side = 0; // -1 left, +1 right; assigned from the runtime's controller role
     double shoulderWidth = .36;
-    double armReach = .70; // shoulder to controller origin, including the hand
+    double armReach = .70; // shoulder to controller origin, including the hand; longer arms are learned
     double maxPrediction = 3.0; // lighthouse sends rotation for ~2 s after a loss; the shoulder follow needs none
     // Arm model: while the hand's rotation keeps arriving (lighthouse's out-of-range rotation, or the IMU),
     // the hand turns about an elbow pivot by this share of its rotation since the loss (0 = off).
@@ -41,6 +41,7 @@ public:
     // `rotation` / `rotationTime`: the hand's latest known rotation (rotationTime < 0: none).
     bool Predict(double t, math::Quat rotation, double rotationTime, math::Vec* out, math::Vec* shoulder = nullptr);
     bool Ready() const { return ready_; }
+    double ArmReach() const { return std::max(cfg_.armReach, learnedReach_); }
     const ModelDebug& Debug() const { return debug_; }
 private:
     bool Neck(double t, math::Vec* position, math::Quat* yaw) const;
@@ -50,6 +51,7 @@ private:
     vr::DriverPose_t head_{}, other_{};
     double headTime_ = -1, otherTime_ = -1, healthyTime_ = -1, lossTime_ = -1;
     double stableSince_ = -1;
+    double learnedReach_ = 0; // the furthest the visible hand has been from the shoulder
     math::Vec shoulderOffset_{}, handOffset_{}, neckAtLoss_{}, otherAtLoss_{};
     math::Vec previousNeck_{};
     bool ready_ = false, lossReady_ = false, haveOtherAtLoss_ = false;

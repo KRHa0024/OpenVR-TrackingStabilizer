@@ -36,7 +36,9 @@ public:
         std::vector<std::string> excludeSerials; // upper-case
         double emitHz = 250;
         filter::Config filter;
-        std::string bodyWaistSerial, bodyHmdSerial; // explicit role mapping, upper-case
+        // Explicit role mapping, upper-case. A body part left empty goes to the tracker that has that role in
+        // SteamVR's "Manage Trackers", if any.
+        std::string bodyWaistSerial, bodyLeftFootSerial, bodyRightFootSerial, bodyHmdSerial;
         bool imuEnabled = false; // rotation from the raw IMU while lighthouse has none (experimental)
     };
 
@@ -87,18 +89,23 @@ private:
         int deviceClass = -1;
         bool lighthouse = false;
         int handSide = 0;
+        filter::BodyPart steamVrPart = filter::BodyPart::None; // role set in SteamVR's "Manage Trackers"
+        filter::BodyPart part = filter::BodyPart::None;        // what the models take the device for
+        std::atomic<bool> waistReference{false};
         std::atomic<int> referenceHandSide{0};
         uint64_t emitted = 0;
         uint64_t holds = 0;
-        uint64_t inputs = 0;          // poses processed from the hook (the emitter checks it changed)
+        uint64_t inputs = 0;          // poses processed from the hook, and releases (the emitter checks it changed)
         vr::DriverPose_t lastOut{};   // the latest of them, as forwarded
         int bodyStatus = -1;
         int handStatus = -1;
+        int legStatus = -1;
         filter::ImuOrientation imu; // guarded by m
 
         // Raw IMU stream, emitter thread only.
         vr::IOBufferHandle_t imuBuffer = vr::k_ulInvalidIOBufferHandle;
         double imuRetryT = 0;
+        double imuSampleT = 0;    // last time the open buffer delivered something
         int imuError = -1;        // last Open() result (-1 = not tried), shown in `devices`
         std::string imuPath;
         bool imuAnnounced = false; // "aligned" logged for this stream
@@ -115,6 +122,10 @@ private:
     void Reclassify();
     void RecordTrace(Slot& s, double t, const vr::DriverPose_t* raw, const vr::DriverPose_t& out, char state);
     void BodyReference(filter::TrackingFilter& f); // caller holds slot mutex
+    void StoreWaist(const vr::DriverPose_t& pose, double t);
+    // Both: caller holds settingsMutex_.
+    filter::BodyPart PartOf(const std::string& serial, int deviceClass, int handSide, filter::BodyPart steamVrPart) const;
+    filter::Config ConfigFor(filter::BodyPart part, int handSide) const;
     void PollImu(uint32_t device, Slot& s, double t);  // emitter thread
     void CloseImu(Slot& s);                            // emitter thread (or after it stopped)
     static double Now();
@@ -132,6 +143,8 @@ private:
     std::mutex bodyMutex_; // raw reference only; never acquire a slot mutex while holding this
     vr::DriverPose_t bodyHead_{};
     double bodyHeadT_ = -1;
+    vr::DriverPose_t waistPose_{}; // the waist tracker as corrected: the feet hang from it
+    double waistT_ = -1;
     vr::DriverPose_t rawHands_[2]{};
     double rawHandTimes_[2] = {-1,-1};
     std::thread emitter_;

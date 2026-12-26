@@ -25,6 +25,12 @@ public:
     void Reference(const vr::DriverPose_t& pose, double t);
     void Observe(const vr::DriverPose_t& waist, double t);
     bool Predict(double t, math::Quat waistRotation, double rotationTime, math::Vec* out) const;
+    // Without a usable rotation: `current`, moved only as far as needed to stay within a torso's length of
+    // the neck. Bending over leaves the waist in place, walking takes it along.
+    bool Follow(double t, math::Vec current, math::Vec* out) const;
+    // At the start of a loss. Someone sitting or bending can already be further from the neck than the torso
+    // was learned to be: that distance is then the limit, so nothing is pulled in.
+    void BeginLoss(double t, math::Vec output);
     bool Ready() const { return ready_; }
     double TorsoLength() const { return math::Length(torso_); }
     const ModelDebug& Debug() const { return debug_; }
@@ -35,6 +41,8 @@ private:
     double headT_ = -1, sampleT_ = -1, stableSince_ = -1;
     unsigned samples_ = 0;
     math::Vec torso_{};
+    double lossReach_ = 0;
+    double length_ = 0; // the last fit's, kept while the direction is being learned again
     bool ready_ = false;
     mutable ModelDebug debug_;
 };

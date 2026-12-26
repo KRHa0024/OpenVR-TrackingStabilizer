@@ -71,6 +71,31 @@ std::vector<std::string> ParseSerials(const std::string& csv) {
     return out;
 }
 
+std::string Upper(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+    return s;
+}
+
+// "vive_tracker_waist" and the like: what Prop_ControllerType_String says once the user gave the tracker a
+// role in SteamVR's "Manage Trackers".
+filter::BodyPart PartFromControllerType(const std::string& type) {
+    auto ends = [&](std::string_view tail) { return type.size() >= tail.size() && type.compare(type.size() - tail.size(), tail.size(), tail) == 0; };
+    if (ends("_waist")) return filter::BodyPart::Waist;
+    if (ends("_left_foot")) return filter::BodyPart::LeftFoot;
+    if (ends("_right_foot")) return filter::BodyPart::RightFoot;
+    return filter::BodyPart::None;
+}
+
+const char* PartName(filter::BodyPart p) {
+    switch (p) {
+    case filter::BodyPart::Hand: return "hand";
+    case filter::BodyPart::Waist: return "waist";
+    case filter::BodyPart::LeftFoot: return "leftFoot";
+    case filter::BodyPart::RightFoot: return "rightFoot";
+    default: return "";
+    }
+}
+
 std::string JoinSerials(const std::vector<std::string>& v) {
     std::string s;
     for (const auto& x : v) s += (s.empty() ? "" : ",") + x;
@@ -94,7 +119,8 @@ FilterManager::FilterManager(Recorder* recorder, ForwardFn forward, const Settin
     imuEnabled_ = settings.imuEnabled;
     for (auto& s : slots_) {
         auto cfg = settings.filter;
-        cfg.body.enabled = cfg.hand.enabled = false;
+        cfg.body.enabled = cfg.hand.enabled = cfg.leg.enabled = false;
+        cfg.outlier.part = filter::BodyPart::None;
         s.f.SetConfig(cfg);
     }
 }
@@ -144,6 +170,7 @@ bool FilterManager::Process(void* host, uint32_t device, const vr::DriverPose_t&
     }
     const bool enabled = enabled_.load(std::memory_order_acquire);
     if (!enabled || mode != kFiltered) {
+        if (s.waistReference.load(std::memory_order_acquire)) StoreWaist(in, Now()); // uncorrected, still where the waist is
         // Passed through untouched; the trace still shows it (as lost when tracking is bad).
         if (mode == kFiltered || mode == kBypass) RecordTrace(s, Now(), &in, in, IsGood(in) ? 'T' : 'L');
         return false;
@@ -163,6 +190,7 @@ bool FilterManager::Process(void* host, uint32_t device, const vr::DriverPose_t&
         *out = s.f.Process(in, t);
         ++s.inputs;
         s.lastOut = *out;
+        if (s.waistReference.load(std::memory_order_relaxed)) StoreWaist(*out, t);
         state = StateChar(s.f.GetState());
         FlushTransitions(device, s);
     }
@@ -206,6 +234,15 @@ void FilterManager::FlushTransitions(uint32_t device, Slot& s) {
         if (recorder_) recorder_->PushText(rec::RecordType::Note, event);
         GlobalLog().Add("filter", event);
     }
+    const int legStatus = !s.f.GetConfig().leg.enabled ? 0 : s.f.LegActive() ? 3 : s.f.LegReady() ? 2 : 1;
+    if (legStatus != s.legStatus) {
+        s.legStatus = legStatus;
+        const std::string event = "{\"event\":\"leg_model\",\"device\":" + std::to_string(device) + ",\"part\":\"" + PartName(s.part) +
+            "\",\"status\":\"" + (legStatus == 0 ? "off" : legStatus == 1 ? "learning" : legStatus == 2 ? "hold_or_ready" : "estimating") +
+            "\",\"legLength\":" + std::to_string(s.f.LegLength()) + "}";
+        if (recorder_) recorder_->PushText(rec::RecordType::Note, event);
+        GlobalLog().Add("filter", event);
+    }
     for (const auto& tr : s.f.TakeTransitions()) {
         if (tr.to == filter::State::Hold && tr.from != filter::State::Probation) ++s.holds;
         {
@@ -232,22 +269,21 @@ void FilterManager::Classify(uint32_t device) {
     if (err != vr::TrackedProp_Success) return;
     std::string serial = props->GetStringProperty(c, vr::Prop_SerialNumber_String);
     const bool lighthouse = props->GetStringProperty(c, vr::Prop_TrackingSystemName_String) == "lighthouse";
-    std::string upper = serial;
-    std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char ch) { return char(std::toupper(ch)); });
+    const std::string upper = Upper(serial);
 
     bool filtered;
     const int role = props->GetInt32Property(c,vr::Prop_ControllerRoleHint_Int32);
     const int handSide = cls == vr::TrackedDeviceClass_Controller ?
         (role == vr::TrackedControllerRole_LeftHand ? -1 : role == vr::TrackedControllerRole_RightHand ? 1 : 0) : 0;
+    const filter::BodyPart steamVrPart = cls == vr::TrackedDeviceClass_GenericTracker ?
+        PartFromControllerType(props->GetStringProperty(c, vr::Prop_ControllerType_String)) : filter::BodyPart::None;
+    filter::BodyPart part;
     filter::Config cfg;
     bool reference = false;
     {
         std::lock_guard lock(settingsMutex_);
-        cfg = settings_.filter;
-        cfg.hand.enabled = cfg.hand.enabled && handSide != 0;
-        cfg.hand.side = handSide;
-        cfg.body.enabled = cfg.body.enabled && cls == vr::TrackedDeviceClass_GenericTracker &&
-                           !settings_.bodyWaistSerial.empty() && upper == settings_.bodyWaistSerial;
+        part = PartOf(upper, cls, handSide, steamVrPart);
+        cfg = ConfigFor(part, handSide);
         // The reference HMD: the one chosen, or with none chosen the only HMD there is (a second HMD makes
         // the choice ambiguous, and then nothing is used until one is chosen).
         if (cls == vr::TrackedDeviceClass_HMD) hmdSerials_.insert(upper);
@@ -266,6 +302,10 @@ void FilterManager::Classify(uint32_t device) {
 
     Slot& s = slots_[device];
     s.bodyReference.store(reference,std::memory_order_release);
+    if (s.waistReference.exchange(part == filter::BodyPart::Waist, std::memory_order_acq_rel) && part != filter::BodyPart::Waist) {
+        std::lock_guard lock(bodyMutex_);
+        waistT_ = -1; // this one was the waist and no longer is
+    }
     if (s.referenceHandSide.exchange(handSide,std::memory_order_acq_rel) != handSide) {
         std::lock_guard lock(bodyMutex_);
         rawHandTimes_[0] = rawHandTimes_[1] = -1;
@@ -280,6 +320,8 @@ void FilterManager::Classify(uint32_t device) {
         s.deviceClass = cls;
         s.lighthouse = lighthouse;
         s.handSide = handSide;
+        s.steamVrPart = steamVrPart;
+        s.part = part;
         if (wasFiltered && !filtered && s.host && s.f.Release(Now(), "correction turned off for this device", &released)) host = s.host;
         if (filtered && (!wasFiltered || identityChanged)) {
             s.f = filter::TrackingFilter(cfg); // fresh state
@@ -342,6 +384,7 @@ void FilterManager::EmitterLoop() {
                 }
                 host = s.host;
                 ++s.emitted;
+                if (s.waistReference.load(std::memory_order_relaxed)) StoreWaist(pose, t);
                 FlushTransitions(d, s);
             }
             // Outside our lock: vrserver takes its own locks in there.
@@ -391,12 +434,21 @@ void FilterManager::PollImu(uint32_t device, Slot& s, double t) {
         s.imuPath = path;
         if (err != vr::IOBuffer_Success) return;
         s.imuBuffer = h;
+        s.imuSampleT = t;
         s.imuAnnounced = false;
     }
     vr::ImuSample_t buf[64];
     for (int i = 0; i < 16; ++i) { // at most 1024 samples a tick
         uint32_t read = 0;
-        if (io->Read(s.imuBuffer, buf, sizeof(buf), &read) != vr::IOBuffer_Success || read < sizeof(vr::ImuSample_t)) break;
+        const int err = io->Read(s.imuBuffer, buf, sizeof(buf), &read);
+        // A buffer that fails or went quiet (the tracker was switched off and on) is opened again.
+        if (err != vr::IOBuffer_Success || (read == 0 && t - s.imuSampleT > 10)) {
+            CloseImu(s);
+            s.imuRetryT = t + 1;
+            return;
+        }
+        if (read < sizeof(vr::ImuSample_t)) break;
+        s.imuSampleT = t;
         const uint32_t n = read / sizeof(vr::ImuSample_t);
         if (recorder_) recorder_->PushImu(device, buf, n, sizeof(vr::ImuSample_t));
         std::lock_guard lock(s.m);
@@ -442,8 +494,11 @@ void FilterManager::SetEnabled(bool enabled) {
             {
                 std::lock_guard lock(s.m);
                 if (s.mode.load(std::memory_order_acquire) == kFiltered && s.host &&
-                    s.f.Release(Now(), "correction turned off", &released))
+                    s.f.Release(Now(), "correction turned off", &released)) {
                     host = s.host;
+                    s.lastOut = released; // the emitter may still be sending a held pose: it then repeats this one
+                    ++s.inputs;
+                }
                 FlushTransitions(d, s);
                 s.f = filter::TrackingFilter(s.f.GetConfig());
             }
@@ -455,32 +510,56 @@ void FilterManager::SetEnabled(bool enabled) {
 }
 
 void FilterManager::BodyReference(filter::TrackingFilter& f) {
-    if (!f.GetConfig().body.enabled && !f.GetConfig().hand.enabled) return;
+    const auto& c = f.GetConfig();
+    if (!c.body.enabled && !c.hand.enabled && !c.leg.enabled && !c.outlier.enabled) return;
     std::lock_guard lock(bodyMutex_);
     f.SetBodyReference(bodyHead_,bodyHeadT_);
+    f.SetOutlierReference(bodyHead_,bodyHeadT_);
+    if (c.leg.enabled) f.SetLegReference(bodyHead_,bodyHeadT_,waistPose_,waistT_);
     if (f.GetConfig().hand.enabled) {
         const int other = f.GetConfig().hand.side < 0 ? 1 : 0;
         f.SetHandReference(bodyHead_,bodyHeadT_,rawHands_[other],rawHandTimes_[other]);
     }
 }
 
+void FilterManager::StoreWaist(const vr::DriverPose_t& pose, double t) {
+    std::lock_guard lock(bodyMutex_);
+    waistPose_ = pose;
+    waistT_ = t;
+}
+
+filter::BodyPart FilterManager::PartOf(const std::string& serial, int deviceClass, int handSide, filter::BodyPart steamVrPart) const {
+    using filter::BodyPart;
+    if (deviceClass == vr::TrackedDeviceClass_Controller) return handSide != 0 ? BodyPart::Hand : BodyPart::None;
+    if (deviceClass != vr::TrackedDeviceClass_GenericTracker || serial.empty()) return BodyPart::None;
+    const Settings& s = settings_;
+    if (serial == s.bodyWaistSerial) return BodyPart::Waist;
+    if (serial == s.bodyLeftFootSerial) return BodyPart::LeftFoot;
+    if (serial == s.bodyRightFootSerial) return BodyPart::RightFoot;
+    const std::string* chosen = steamVrPart == BodyPart::Waist ? &s.bodyWaistSerial : steamVrPart == BodyPart::LeftFoot ? &s.bodyLeftFootSerial :
+        steamVrPart == BodyPart::RightFoot ? &s.bodyRightFootSerial : nullptr;
+    return chosen && chosen->empty() ? steamVrPart : BodyPart::None;
+}
+
+filter::Config FilterManager::ConfigFor(filter::BodyPart part, int handSide) const {
+    filter::Config c = settings_.filter;
+    const bool body = c.body.enabled; // one switch for the waist and the feet
+    c.body.enabled = body && part == filter::BodyPart::Waist;
+    c.leg.enabled = body && filter::IsFoot(part);
+    c.hand.enabled = c.hand.enabled && part == filter::BodyPart::Hand;
+    c.hand.side = handSide;
+    c.outlier.part = part;
+    c.outlier.enabled = c.outlier.enabled && part != filter::BodyPart::None;
+    return c;
+}
+
 void FilterManager::ApplyFilterConfig() {
-    filter::Config cfg;
-    std::string waist;
-    {
-        std::lock_guard lock(settingsMutex_);
-        cfg = settings_.filter;
-        waist = settings_.bodyWaistSerial;
-    }
+    // Lock order: a slot, then the settings (nothing takes them the other way round).
     for (auto& s : slots_) {
         std::lock_guard lock(s.m);
-        auto deviceCfg = cfg;
-        std::string upper = s.serial;
-        std::transform(upper.begin(),upper.end(),upper.begin(),[](unsigned char ch) { return char(std::toupper(ch)); });
-        deviceCfg.body.enabled = cfg.body.enabled && s.deviceClass == vr::TrackedDeviceClass_GenericTracker && !waist.empty() && upper == waist;
-        deviceCfg.hand.enabled = cfg.hand.enabled && s.deviceClass == vr::TrackedDeviceClass_Controller && s.handSide != 0;
-        deviceCfg.hand.side = s.handSide;
-        s.f.SetConfig(deviceCfg);
+        std::lock_guard settingsLock(settingsMutex_);
+        s.part = PartOf(Upper(s.serial), s.deviceClass, s.handSide, s.steamVrPart);
+        s.f.SetConfig(ConfigFor(s.part, s.handSide));
     }
 }
 
@@ -519,6 +598,23 @@ bool FilterManager::Set(const std::string& key, const std::string& value, std::s
         imuEnabled_ = b;
         return true;
     }
+    if (key == "outlierEnabled") {
+        if (!needBool()) return false;
+        { std::lock_guard lock(settingsMutex_); settings_.filter.outlier.enabled = b; }
+        ApplyFilterConfig();
+        return true;
+    }
+    if (key == "bodyLeftFootSerial" || key == "bodyRightFootSerial") {
+        const auto serials = ParseSerials(value);
+        if (serials.size() > 1) { *error = "expected one serial or -"; return false; }
+        {
+            std::lock_guard lock(settingsMutex_);
+            (key == "bodyLeftFootSerial" ? settings_.bodyLeftFootSerial : settings_.bodyRightFootSerial) = serials.empty() ? "" : serials.front();
+        }
+        ApplyFilterConfig();
+        Reclassify();
+        return true;
+    }
     if (key == "bodyEnabled" || key == "bodyWaistSerial" || key == "bodyHmdSerial") {
         if (key == "bodyEnabled" && !needBool()) return false;
         const auto serials = ParseSerials(value);
@@ -539,7 +635,7 @@ bool FilterManager::Set(const std::string& key, const std::string& value, std::s
                 std::lock_guard lock(slot.m);
                 auto c = slot.f.GetConfig();
                 c.body.enabled = false;
-                if (key == "bodyHmdSerial") c.hand.enabled = false;
+                if (key == "bodyHmdSerial") c.hand.enabled = c.leg.enabled = c.outlier.enabled = false;
                 slot.f.SetConfig(c);
             }
         }
@@ -634,11 +730,13 @@ std::string FilterManager::SettingsJson() {
       << ",\"emitHz\":" << s.emitHz << ",\"smoothing\":" << c.smoothing * 100
       << ",\"imuEnabled\":" << (s.imuEnabled ? "true" : "false")
       << ",\"bodyEnabled\":" << (c.body.enabled ? "true" : "false")
+      << ",\"outlierEnabled\":" << (c.outlier.enabled ? "true" : "false")
       << ",\"handEnabled\":" << (c.hand.enabled ? "true" : "false")
       << ",\"handShoulderWidthCm\":" << c.hand.shoulderWidth*100 << ",\"handArmReachCm\":" << c.hand.armReach*100
       << ",\"handMaxPredictionMs\":" << c.hand.maxPrediction*1000 << ",\"handArmFollowPct\":" << c.hand.armFollow*100
       << ",\"handFollowDeadzoneCm\":" << c.hand.followDeadzone*100
       << ",\"bodyWaistSerial\":" << JsonEscape(s.bodyWaistSerial) << ",\"bodyHmdSerial\":" << JsonEscape(s.bodyHmdSerial)
+      << ",\"bodyLeftFootSerial\":" << JsonEscape(s.bodyLeftFootSerial) << ",\"bodyRightFootSerial\":" << JsonEscape(s.bodyRightFootSerial)
       << ",\"bodyHmdAuto\":" << JsonEscape(s.bodyHmdSerial.empty() && hmdSerials_.size() == 1 ? *hmdSerials_.begin() : std::string())
       << ",\"bodyNeckDownCm\":" << c.body.neckDown*100 << ",\"bodyNeckBackCm\":" << c.body.neckBack*100
       << ",\"filterIncludeSerials\":" << JsonEscape(JoinSerials(s.includeSerials))
@@ -698,10 +796,10 @@ std::string FilterManager::ModelJson() {
         if (s.mode.load() != kFiltered) continue;
         std::lock_guard lock(s.m);
         const auto& c = s.f.GetConfig();
-        const filter::ModelDebug* m = c.hand.enabled ? &s.f.HandDebug() : c.body.enabled ? &s.f.BodyDebug() : nullptr;
+        const filter::ModelDebug* m = c.hand.enabled ? &s.f.HandDebug() : c.body.enabled ? &s.f.BodyDebug() : c.leg.enabled ? &s.f.LegDebug() : nullptr;
         if (!m || m->t < 0 || now - m->t > .25) continue; // stale: the model is not working on this device now
         o << (first ? "" : ",") << "{\"index\":" << d << ",\"serial\":" << JsonEscape(s.serial) << ",\"kind\":\""
-          << (c.hand.enabled ? "hand" : "waist") << "\",\"estimating\":" << (m->estimating ? "true" : "false")
+          << (c.hand.enabled ? "hand" : c.body.enabled ? "waist" : "foot") << "\",\"estimating\":" << (m->estimating ? "true" : "false")
           << ",\"neck\":" << mm(m->neck) << ",\"end\":" << mm(m->end);
         if (m->haveShoulder) o << ",\"shoulder\":" << mm(m->shoulder);
         if (m->haveElbow) o << ",\"elbow\":" << mm(m->elbow);
@@ -724,12 +822,14 @@ std::string FilterManager::DevicesJson() {
         std::lock_guard lock(s.m);
         o << (first ? "" : ",") << "{\"index\":" << d << ",\"serial\":" << JsonEscape(s.serial) << ",\"class\":" << s.deviceClass
           << ",\"mode\":\"" << ModeName(mode) << "\"" << ",\"handSide\":" << s.handSide
-          << ",\"lighthouse\":" << (s.lighthouse ? "true" : "false");
+          << ",\"lighthouse\":" << (s.lighthouse ? "true" : "false") << ",\"part\":\"" << PartName(s.part) << "\"";
         if (mode == kFiltered)
             o << ",\"state\":\"" << filter::ToString(s.f.GetState()) << "\",\"stateSeconds\":" << (now - s.f.StateSince())
               << ",\"bodyReady\":" << (s.f.BodyReady() ? "true" : "false") << ",\"bodyActive\":" << (s.f.BodyActive() ? "true" : "false")
               << ",\"handReady\":" << (s.f.HandReady() ? "true" : "false") << ",\"handActive\":" << (s.f.HandActive() ? "true" : "false")
               << ",\"torsoLengthCm\":" << s.f.TorsoLength()*100
+              << ",\"legReady\":" << (s.f.LegReady() ? "true" : "false") << ",\"legActive\":" << (s.f.LegActive() ? "true" : "false")
+              << ",\"legLengthCm\":" << s.f.LegLength()*100 << ",\"outliers\":" << s.f.Outliers()
               << ",\"imuOpen\":" << (s.imuBuffer != vr::k_ulInvalidIOBufferHandle ? "true" : "false") << ",\"imuError\":" << s.imuError
               << ",\"imuRate\":" << s.imu.SampleRate() << ",\"imuAligned\":" << (s.imu.Aligned() ? "true" : "false")
               << ",\"imuFitError\":" << s.imu.FitError() << ",\"imuActive\":" << (s.f.ImuActive() ? "true" : "false")

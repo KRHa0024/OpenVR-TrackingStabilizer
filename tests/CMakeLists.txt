@@ -11,6 +11,9 @@ target_link_libraries(body_model_test PRIVATE ots_filter)
 add_executable(hand_model_test hand_model_test.cpp)
 target_link_libraries(hand_model_test PRIVATE ots_filter)
 
+add_executable(leg_outlier_test leg_outlier_test.cpp)
+target_link_libraries(leg_outlier_test PRIVATE ots_filter)
+
 add_executable(imu_orientation_test imu_orientation_test.cpp)
 target_link_libraries(imu_orientation_test PRIVATE ots_filter)
 
@@ -21,8 +24,10 @@ target_compile_definitions(driver_harness PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(driver_harness PRIVATE winmm)
 add_dependencies(driver_harness driver_${OTS_DRIVER_NAME})
 
+add_test(NAME recorder COMMAND recorder_selftest ${CMAKE_CURRENT_BINARY_DIR}/recorder-out)
 add_test(NAME filter COMMAND filter_test)
 add_test(NAME body_model COMMAND body_model_test)
 add_test(NAME hand_model COMMAND hand_model_test)
+add_test(NAME leg_outlier COMMAND leg_outlier_test)
 add_test(NAME imu_orientation COMMAND imu_orientation_test)
 add_test(NAME driver_harness COMMAND driver_harness $<TARGET_FILE:driver_${OTS_DRIVER_NAME}>)

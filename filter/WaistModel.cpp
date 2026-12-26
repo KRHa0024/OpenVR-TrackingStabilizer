@@ -7,7 +7,7 @@ void WaistModel::Configure(const BodyConfig& c) {
     cfg_ = c;
 }
 void WaistModel::Reset() {
-    ready_ = false; samples_ = 0; stableSince_ = sampleT_ = headT_ = -1; torso_ = {};
+    ready_ = false; samples_ = 0; stableSince_ = sampleT_ = headT_ = -1; torso_ = {}; length_ = 0;
 }
 void WaistModel::Reference(const vr::DriverPose_t& p, double t) {
     // Never reuse a calibration across an HMD disconnect / reconnect.
@@ -15,12 +15,7 @@ void WaistModel::Reference(const vr::DriverPose_t& p, double t) {
     head_ = p; headT_ = t;
 }
 bool WaistModel::Neck(double t, Vec* out) const {
-    if (!cfg_.enabled || !Good(head_) || !Unit(head_.qDriverFromHeadRotation) || t < headT_ || t-headT_ > .1) return false;
-    const auto deviceRotation = WorldRotation(head_);
-    const Vec headPosition = WorldPosition(head_) + Rotate(deviceRotation,
-        {head_.vecDriverFromHeadTranslation[0],head_.vecDriverFromHeadTranslation[1],head_.vecDriverFromHeadTranslation[2]});
-    *out = headPosition + Rotate(Multiply(deviceRotation,head_.qDriverFromHeadRotation), {0,-cfg_.neckDown,cfg_.neckBack});
-    return Finite(*out);
+    return cfg_.enabled && t >= headT_ && t-headT_ <= .1 && NeckPosition(head_,cfg_.neckDown,cfg_.neckBack,out);
 }
 void WaistModel::Observe(const vr::DriverPose_t& p, double t) {
     Vec neck;
@@ -40,6 +35,27 @@ void WaistModel::Observe(const vr::DriverPose_t& p, double t) {
     }
     sampleT_ = t;
     ready_ = samples_ >= 20 && t-stableSince_ >= .5;
+    if (ready_) length_ = Length(torso_);
+}
+void WaistModel::BeginLoss(double t, Vec output) {
+    Vec neck;
+    lossReach_ = length_ > 0 && Neck(t,&neck) ? std::max(length_,Length(output-neck)) + .02 : 0;
+}
+bool WaistModel::Follow(double t, Vec current, Vec* out) const {
+    Vec neck;
+    if (lossReach_ <= 0 || lossReach_ > .90 || !Neck(t,&neck)) return false;
+    const double reach = lossReach_;
+    Vec v = current-neck;
+    if (Length(v) > reach) {
+        // Level, as people walk, while the torso can still be that high.
+        const double flat = std::hypot(v.x,v.z), y = std::clamp(v.y,-reach,reach);
+        const double k = flat > 0 ? std::min(1.0,std::sqrt(std::max(0.0,reach*reach-y*y))/flat) : 0;
+        v = {v.x*k,y,v.z*k};
+    }
+    *out = neck+v;
+    if (!Finite(*out)) return false;
+    debug_ = {t, true, false, false, neck, {}, {}, *out};
+    return true;
 }
 bool WaistModel::Predict(double t, Quat q, double rotationTime, Vec* out) const {
     Vec neck;

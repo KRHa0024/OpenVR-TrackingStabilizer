@@ -70,6 +70,14 @@ void PipeServer::ServeClient(void* pipeHandle) {
     std::string buffer;
     char chunk[4096];
     while (!stop_) {
+        // Clients are served one at a time: one that connects and says nothing must not block the others.
+        DWORD available = 0;
+        for (const ULONGLONG until = GetTickCount64() + 2000; available == 0;) {
+            if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) return;
+            if (available) break;
+            if (stop_ || GetTickCount64() >= until) return;
+            Sleep(1);
+        }
         DWORD read = 0;
         if (!ReadFile(pipe, chunk, sizeof(chunk), &read, nullptr) || read == 0) return;
         buffer.append(chunk, read);

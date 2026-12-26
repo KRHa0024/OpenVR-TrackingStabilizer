@@ -126,7 +126,7 @@ void ReconnectDimensionsAndInvalid() {
     CHECK(out.result != vr::TrackingResult_Running_OK); CHECK(!f.Emit(.5,&out));
     Train(f,1);
     auto cfg = f.GetConfig(); cfg.hand.armReach = .3; f.SetConfig(cfg);
-    for (int i = 0; i < 100; ++i) { const double t = 1.404+i*.004; References(f,t); f.Process(Hand(),t); }
+    for (int i = 0; i < 100; ++i) { const double t = 1.404+i*.004; References(f,t); f.Process(Hand(3),t); } // no arm is that long
     CHECK(!f.HandReady()); f.Process(Lost(),1.804); CHECK(!f.HandActive());
 
     TrackingFilter rotation(Settings()); Train(rotation); References(rotation,.404); rotation.Process(Lost(),.404);
@@ -157,9 +157,10 @@ void ReachAndContinuity() {
     auto fullReach = Hand(); fullReach.vecPosition[0] = .121; fullReach.vecPosition[1] = 1.4; fullReach.vecPosition[2] = 0;
     for (int i = 0; i <= 100; ++i) { const double t = i*.004; References(f,t); f.Process(fullReach,t); }
     CHECK(f.HandReady()); References(f,.404); f.Process(Lost(),.404);
-    // Rapid shoulder translation: no reachable output exists within the allowed step.
+    // The shoulder moves out of reach at once: the hand walks towards it at a limited speed.
     References(f,.408,1.1,false); const auto out = f.Process(Lost(),.408);
-    CHECK(!f.HandActive()); CHECK(Length(WorldPosition(out)-WorldPosition(fullReach)) < 1e-9);
+    CHECK(f.HandActive()); CHECK(Length(WorldPosition(out)-WorldPosition(fullReach)) < .0121);
+    CHECK(WorldPosition(out).x > WorldPosition(fullReach).x);
 }
 // Arm model: with the head still, turning the hidden controller swings it about an elbow `forearm`
 // from it, towards where the shoulder was in the controller's axes; the turn is kept when rotation

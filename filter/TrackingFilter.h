@@ -12,6 +12,8 @@
 #include <openvr_driver.h>
 #include "WaistModel.h"
 #include "HandModel.h"
+#include "LegModel.h"
+#include "OutlierCheck.h"
 
 #include <cstdint>
 #include <deque>
@@ -53,6 +55,8 @@ struct Config {
     double smoothing = 0.0;
     BodyConfig body;
     HandConfig hand;
+    LegConfig leg;
+    OutlierConfig outlier; // poses a body part cannot have are treated like a tracking loss
 };
 
 enum class State : uint8_t { Tracking, Suspect, Hold, Probation, Blend };
@@ -68,8 +72,7 @@ struct Transition {
 class TrackingFilter {
 public:
     explicit TrackingFilter(const Config& config = {}) : cfg_(Sanitized(config)) {
-        body_.Configure(config.body);
-        hand_.Configure(config.hand,config.body);
+        ConfigureModels(config);
     }
 
     // Times and distances clamped to values the state machine can work with (settings files and
@@ -79,14 +82,14 @@ public:
     void SetConfig(const Config& config) {
         const bool wasModelEnabled = ModelEnabled();
         cfg_ = Sanitized(config);
-        body_.Configure(config.body);
-        hand_.Configure(config.hand,config.body);
+        ConfigureModels(config);
         if (!wasModelEnabled && ModelEnabled() && state_ != State::Tracking) {
             holdRotation_ = blendRotation_ = lastRotation_;
             rotationT_ = lastInputT_;
         }
         if (!config.body.enabled) bodyActive_ = false;
         if (!config.hand.enabled) handActive_ = false;
+        if (!config.leg.enabled) legActive_ = false;
     }
     const Config& GetConfig() const { return cfg_; }
 
@@ -111,6 +114,15 @@ public:
     // The joints the hand / waist model last worked with, for visualisation.
     const ModelDebug& HandDebug() const { return hand_.Debug(); }
     const ModelDebug& BodyDebug() const { return body_.Debug(); }
+    void SetLegReference(const vr::DriverPose_t& head, double headTime, const vr::DriverPose_t& waist, double waistTime) {
+        leg_.Reference(head, headTime, waist, waistTime);
+    }
+    bool LegReady() const { return leg_.Ready(); }
+    bool LegActive() const { return legActive_; }
+    double LegLength() const { return leg_.Length(); }
+    const ModelDebug& LegDebug() const { return leg_.Debug(); }
+    void SetOutlierReference(const vr::DriverPose_t& head, double headTime) { outlier_.Reference(head, headTime); }
+    uint64_t Outliers() const { return outliers_; } // times a pose was refused as impossible for the body
     // The device's rotation from its own IMU (ImuOrientation), at time `t`. Used while lighthouse
     // reports no rotation (it stops ~2 s into an optical loss); call before Process / Emit.
     void SetImuRotation(const math::Quat& world, double t) { imuRotation_ = world; imuT_ = t; }
@@ -135,16 +147,35 @@ private:
     bool ShortIntervalsSince(double since, int atLeast) const;
     bool Armed(double t) const;
     void EnterHold(double t, const char* reason, double lostSince = -1);
+    // A refused pose is a wrong solution, like a bad bootstrap: ask for the long probation afterwards.
+    void RefusePose() { resetSeen_ = outlierEpisode_ = true; ++outliers_; }
+    // As above, and when the device had been flying off, the held position goes back to the body.
+    void RefuseTrackedPose(double t);
+    void UpdateReturnHold(const math::Vec& place, double t);
     vr::DriverPose_t HoldPose(const vr::DriverPose_t& in, double t);
     void AcceptRotation(const vr::DriverPose_t& in, double t);
     bool ImuFresh(double t) const { return imuT_ >= 0 && t - imuT_ <= .05 && imuT_ - t <= .05; }
     void UseImuRotation(double t); // model path: take the IMU's rotation while lighthouse has none
+    // Whether the held position may move towards a model's estimate: it is near, or the estimate has moved
+    // continuously for a while (the body really is over there: a fast walk, not a glitch of the reference).
+    bool MayFollow(const math::Vec& estimate, double distance, double near, double t);
+    // One rate-limited step from the held position towards the estimate, faster the further it trails.
+    double FollowStep(double distance, double speed, double t) const;
     void UpdateBodyHold(double t);
     void UpdateHandHold(double t);
-    bool ModelEnabled() const { return cfg_.body.enabled || cfg_.hand.enabled; }
+    void UpdateLegHold(double t);
+    void UpdateModelHold(double t);
+    void ConfigureModels(const Config& c) {
+        body_.Configure(c.body);
+        hand_.Configure(c.hand,c.body);
+        leg_.Configure(c.leg,c.body);
+        outlier_.Configure(c.outlier,c.body);
+    }
+    bool ModelEnabled() const { return cfg_.body.enabled || cfg_.hand.enabled || cfg_.leg.enabled; }
     // The output rotation is the filter's own (held, then blended back) rather than lighthouse's
-    // pass-through: with a model, or once the IMU took over in this loss episode.
-    bool ManagedRotation() const { return ModelEnabled() || imuEpisode_; }
+    // pass-through: with a model, or once the IMU took over in this loss episode, or when lighthouse's own
+    // pose is what was refused.
+    bool ManagedRotation() const { return ModelEnabled() || imuEpisode_ || outlierEpisode_; }
     vr::DriverPose_t BlendPose(const vr::DriverPose_t& in, double t);
     vr::DriverPose_t TrackingPose(const vr::DriverPose_t& in, double t);
     Vec3 StepOffset(double t);
@@ -174,9 +205,17 @@ private:
     Vec3 lastOut_;
     WaistModel body_;
     HandModel hand_;
+    LegModel leg_;
+    OutlierCheck outlier_;
+    bool legActive_ = false;
+    bool outlierEpisode_ = false; // the current loss episode includes a refused pose
+    uint64_t outliers_ = 0;
+    double returnStart_ = -1; // >= 0: the held position is being taken back to where a fly-away began
     bool handActive_ = false;
     bool bodyActive_ = false;
     bool bodyAnchored_ = false, bodyRejected_ = false;
+    math::Vec lastEstimate_{}; // the model's previous estimate in this episode, for MayFollow
+    double estimateT_ = -1, estimateSince_ = -1;
     math::Vec bodyBias_{}; // small world-space calibration residual at loss onset
     math::Quat holdRotation_{1,0,0,0}, lastRotation_{1,0,0,0}, blendRotation_{1,0,0,0};
     double rotationT_ = -1, bodyUpdateT_ = -1;

@@ -47,4 +47,13 @@ inline bool Usable(const vr::DriverPose_t& p) {
            Finite(WorldPosition(p)) && (p.vecPosition[0] != 0 || p.vecPosition[1] != 0 || p.vecPosition[2] != 0);
 }
 inline bool Good(const vr::DriverPose_t& p) { return Usable(p) && p.result == vr::TrackingResult_Running_OK; }
+// The neck pivot, `down` / `back` metres from the head's origin in the head's own axes.
+inline bool NeckPosition(const vr::DriverPose_t& hmd, double down, double back, Vec* out) {
+    if (!Good(hmd) || !Unit(hmd.qDriverFromHeadRotation)) return false;
+    const Quat device = WorldRotation(hmd);
+    const Vec head = WorldPosition(hmd) + Rotate(device, {hmd.vecDriverFromHeadTranslation[0], hmd.vecDriverFromHeadTranslation[1],
+                                                          hmd.vecDriverFromHeadTranslation[2]});
+    *out = head + Rotate(Multiply(device, hmd.qDriverFromHeadRotation), {0, -down, back});
+    return Finite(*out);
+}
 } // namespace ots::filter::math

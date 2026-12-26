@@ -59,19 +59,23 @@ void StaleStreamsAndDisconnects() {
     f.Process(Lost(),.804);
     f.SetBodyReference(Head(1.01),.83);
     vr::DriverPose_t out{}; CHECK(f.Emit(.832,&out)); CHECK(f.BodyActive());
-    f.SetBodyReference(Head(1.1),.95); CHECK(f.Emit(.952,&out)); CHECK(!f.BodyActive());
+    f.SetBodyReference(Head(1.1),.95); CHECK(f.Emit(.952,&out)); CHECK(f.BodyActive());
     const Vec held = WorldPosition(out);
     f.SetBodyReference(Head(1.2),1.0); CHECK(f.Emit(1.004,&out));
-    CHECK(Length(WorldPosition(out)-held) < 1e-9); // waist orientation expired
+    // Waist orientation expired: it is only kept within a torso's length of the neck.
+    CHECK(f.BodyActive()); CHECK(Length(WorldPosition(out)-held) < .0501);
+    for (int i = 1; i <= 300; ++i) { f.SetBodyReference(Head(1.2),1.004+i*.004); CHECK(f.Emit(1.004+i*.004,&out)); }
+    const Vec neck = WorldPosition(Head(1.2))+Vec{0,-.12,.08};
+    CHECK(Length(WorldPosition(out)-neck) < f.TorsoLength()+.03);
     auto disconnect = Lost(); disconnect.deviceIsConnected = false;
-    f.Process(disconnect,1.01); CHECK(!f.Emit(1.1,&out)); CHECK(!f.BodyReady());
+    f.Process(disconnect,2.21); CHECK(!f.Emit(2.3,&out)); CHECK(!f.BodyReady());
     // A reconnect starting invalid must not reuse the pre-disconnect trusted position.
-    const auto invalid = Lost(5); out = f.Process(invalid,1.2);
+    const auto invalid = Lost(5); out = f.Process(invalid,2.4);
     CHECK(f.GetState() == State::Tracking); CHECK(out.result == invalid.result);
-    Train(f,2);
-    auto head = Head(); head.deviceIsConnected = false; f.SetBodyReference(head,2.804);
-    CHECK(!f.BodyReady()); f.SetBodyReference(Head(),2.808);
-    out = f.Process(Lost(),2.808); CHECK(!f.BodyActive());
+    Train(f,3);
+    auto head = Head(); head.deviceIsConnected = false; f.SetBodyReference(head,3.804);
+    CHECK(!f.BodyReady()); f.SetBodyReference(Head(),3.808);
+    out = f.Process(Lost(),3.808); CHECK(!f.BodyActive());
 }
 void StaleReferenceAndToggle() {
     TrackingFilter f(Settings()); Train(f); f.Process(Lost(),.804);
@@ -146,8 +150,43 @@ void LearningConfidenceAndHeadPivot() {
     TrackingFilter poor(Settings()); Train(poor); poor.SetBodyReference(Head(1.2),.804);
     poor.Process(Lost(),.804); CHECK(!poor.BodyActive());
 }
+void FarBehindCatchesUp() {
+    // 2.2 m/s for 0.6 s, then a reference that jumps 1 m at once: the held waist gets there in both cases, but only
+    // after the new place proved steady, and never faster than 3 m/s.
+    TrackingFilter f(Settings()); Train(f); f.Process(Lost(),.804);
+    double x = 1; Vec before{1,1,0};
+    for (int i = 2; i < 600; ++i) {
+        const double t = .8+i*.004;
+        if (i < 152) x += 2.2*.004;
+        if (i == 300) x += 1;
+        f.SetBodyReference(Head(x),t);
+        const Vec now = WorldPosition(f.Process(Lost(),t));
+        CHECK(Length(now-before) < .0121);
+        if (i == 290) CHECK(std::abs(now.x-x) < .01);
+        if (i == 400) CHECK(x-now.x > .9); // 0.4 s after the jump: still not trusted
+        before = now;
+    }
+    CHECK(std::abs(before.x-x) < .01);
+}
+void SmoothingHandsOver() {
+    // Smoothed output must not step when lighthouse goes silent and Emit takes over from Process.
+    Config c = Settings(); c.smoothing = 1; TrackingFilter f(c);
+    for (int i = 0; i <= 200; ++i) { f.SetBodyReference(Head(),i*.004); f.Process(Waist(),i*.004); }
+    Vec before = {1,1,0}; double x = 1;
+    for (int i = 201; i < 400; ++i) {
+        const double t = i*.004; x += .5*.004;
+        f.SetBodyReference(Head(x),t);
+        vr::DriverPose_t out = Lost();
+        if (i < 300) out = f.Process(Lost(),t);
+        else if (!f.Emit(t,&out)) continue;
+        const Vec now = WorldPosition(out);
+        CHECK(Length(now-before) < .02);
+        before = now;
+    }
+}
 }
 int main() {
+    FarBehindCatchesUp(); SmoothingHandsOver();
     KinematicsAndFallback(); StaleStreamsAndDisconnects(); StaleReferenceAndToggle();
     RecoveryRotationAndFrames(); RejectBadRotationAndUnstableRecovery(); LearningConfidenceAndHeadPivot();
     std::printf("body model tests: %s (%d failures)\n",failures ? "FAILED" : "passed",failures);

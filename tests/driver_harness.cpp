@@ -3,7 +3,6 @@
 // while the input stream is stopped, recovery, the control pipe, and a clean shutdown.
 //
 // Usage: driver_harness <path to driver_trackingstabilizer.dll>
-// The pipe test is skipped while SteamVR is running (the real driver owns the pipe name).
 #include <openvr_driver.h>
 
 #include <windows.h>
@@ -81,24 +80,34 @@ public:
     void SetInt32(const char*, const char*, int32_t, vr::EVRSettingsError*) override {}
     void SetFloat(const char*, const char*, float, vr::EVRSettingsError*) override {}
     void SetString(const char*, const char*, const char*, vr::EVRSettingsError*) override {}
-    // Everything unset: the driver falls back to its compiled-in defaults.
+    // Unset, except two keys: the driver falls back to its compiled-in defaults.
     bool GetBool(const char*, const char*, vr::EVRSettingsError* e) override { return Unset(e), false; }
     int32_t GetInt32(const char*, const char*, vr::EVRSettingsError* e) override { return Unset(e), 0; }
-    float GetFloat(const char*, const char*, vr::EVRSettingsError* e) override { return Unset(e), 0.0f; }
-    void GetString(const char*, const char*, char* v, uint32_t n, vr::EVRSettingsError* e) override {
+    float GetFloat(const char*, const char* key, vr::EVRSettingsError* e) override {
+        if (!std::strcmp(key, "shortProbationMs")) return Ok(e), 120.0f;
+        return Unset(e), 0.0f;
+    }
+    void GetString(const char*, const char* key, char* v, uint32_t n, vr::EVRSettingsError* e) override {
         if (v && n) v[0] = 0;
+        if (!std::strcmp(key, "bodyLeftFootSerial") && n > 6) {
+            std::memcpy(v, "test-9", 7);
+            return Ok(e);
+        }
         Unset(e);
     }
     void RemoveSection(const char*, vr::EVRSettingsError*) override {}
     void RemoveKeyInSection(const char*, const char*, vr::EVRSettingsError*) override {}
 
 private:
+    static void Ok(vr::EVRSettingsError* e) {
+        if (e) *e = vr::VRSettingsError_None;
+    }
     static void Unset(vr::EVRSettingsError* e) {
         if (e) *e = vr::VRSettingsError_UnsetSettingHasNoDefault;
     }
 };
 
-// Device 1 = HMD, 3 = tracker, 4 / 5 = controllers, 6 = a controller of another tracking system.
+// Device 1 = HMD, 3 = tracker, 7 = tracker with the "right foot" role in SteamVR, 4 / 5 = controllers, 6 = a controller of another tracking system.
 // Container handle = index + 1.
 class FakeProperties : public vr::IVRProperties {
 public:
@@ -108,7 +117,7 @@ public:
             vr::PropertyRead_t& r = b[i];
             if (r.prop == vr::Prop_DeviceClass_Int32) {
                 const int32_t cls = dev == 1 ? vr::TrackedDeviceClass_HMD
-                                    : dev == 3 ? vr::TrackedDeviceClass_GenericTracker
+                                    : (dev == 3 || dev == 7) ? vr::TrackedDeviceClass_GenericTracker
                                     : (dev == 4 || dev == 5 || dev == 6) ? vr::TrackedDeviceClass_Controller
                                                : vr::TrackedDeviceClass_Invalid;
                 r.unTag = vr::k_unInt32PropertyTag;
@@ -120,8 +129,10 @@ public:
                 r.unTag = vr::k_unInt32PropertyTag; r.unRequiredBufferSize = sizeof(role);
                 if (r.pvBuffer && r.unBufferSize >= sizeof(role)) std::memcpy(r.pvBuffer,&role,sizeof(role));
                 r.eError = vr::TrackedProp_Success;
-            } else if (r.prop == vr::Prop_SerialNumber_String || r.prop == vr::Prop_TrackingSystemName_String) {
+            } else if (r.prop == vr::Prop_SerialNumber_String || r.prop == vr::Prop_TrackingSystemName_String ||
+                       (r.prop == vr::Prop_ControllerType_String && dev == 7)) {
                 const std::string s = r.prop == vr::Prop_SerialNumber_String ? "TEST-" + std::to_string(dev)
+                                      : r.prop == vr::Prop_ControllerType_String ? "vive_tracker_right_foot"
                                       : dev == 6 ? "oculus" : "lighthouse";
                 r.unTag = vr::k_unStringPropertyTag;
                 r.unRequiredBufferSize = uint32_t(s.size() + 1);
@@ -180,18 +191,15 @@ vr::DriverPose_t MakePose(double x, double vx, vr::ETrackingResult result, bool 
     return p;
 }
 
-bool SteamVrRunning() {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32W e{sizeof(e)};
-    bool found = false;
-    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
-        if (!_wcsicmp(e.szExeFile, L"vrserver.exe")) found = true;
-    CloseHandle(snap);
-    return found;
-}
+// A pipe of our own, so the test also runs next to a real SteamVR.
+const std::wstring g_pipe = L"ots-harness-" + std::to_wstring(GetCurrentProcessId());
 
 std::string PipeRequest(const std::string& line) {
-    HANDLE p = CreateFileW(L"\\\\.\\pipe\\OpenVR-TrackingStabilizer", GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE p = CreateFileW((L"\\\\.\\pipe\\" + g_pipe).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    for (int i = 0; i < 50 && p == INVALID_HANDLE_VALUE; ++i) { // the server thread may still be starting
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        p = CreateFileW((L"\\\\.\\pipe\\" + g_pipe).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    }
     if (p == INVALID_HANDLE_VALUE) return {};
     const std::string req = line + "\n";
     DWORD n = 0;
@@ -212,6 +220,8 @@ int main(int argc, char** argv) {
     }
     timeBeginPeriod(1);
 
+    _wputenv_s(L"OTS_PIPE", g_pipe.c_str());        // for a DLL sharing our C runtime ...
+    SetEnvironmentVariableW(L"OTS_PIPE", g_pipe.c_str()); // ... and one with its own copy
     HMODULE dll = LoadLibraryA(argv[1]);
     if (!dll) { std::printf("cannot load %s (%lu)\n", argv[1], GetLastError()); return 1; }
     using Factory = void* (*)(const char*, int*);
@@ -238,8 +248,7 @@ int main(int argc, char** argv) {
     // Tracker (3): healthy 1 s -> loss (OK 0.25 s, then out of range, drifting 0.2 m/s) -> reset at
     // 2.0 s after loss (one invalid pose, then nothing for 1 s) -> resumes 5 cm away.
     const double lossAt = 1.0, resetAt = lossAt + 2.0, resumeAt = resetAt + 1.0, endAt = resumeAt + 1.5;
-    const bool pipeTest = !SteamVrRunning(); // our pipe name would collide with the real driver's
-    if (pipeTest) PipeRequest("trace 0");   // the driver only samples the trace while someone asks for it
+    PipeRequest("trace 0");   // the driver only samples the trace while someone asks for it
     std::printf("feeding poses for %.1f s\n", endAt);
     bool sentInvalid = false;
     for (double next = 0; next < endAt; next += 0.004) {
@@ -265,9 +274,11 @@ int main(int argc, char** argv) {
     }
 
     // ---- pipe ----
-    if (!pipeTest) {
-        std::printf("pipe test skipped (SteamVR is running)\n");
-    } else {
+    {
+        // Saved settings are read at start.
+        const std::string saved = PipeRequest("config");
+        CHECK(saved.find("\"shortProbationMs\":120") != std::string::npos && saved.find("\"bodyLeftFootSerial\":\"TEST-9\"") != std::string::npos,
+              "saved settings not loaded: %s", saved.c_str());
         // Trace: the tracker's hold shows up as H samples, the reset as samples without raw input.
         const std::string trace = PipeRequest("trace 0");
         CHECK(trace.find("\"serial\":\"TEST-3\"") != std::string::npos && trace.find(",\"H\"]") != std::string::npos, "trace lacks the hold");
@@ -347,7 +358,7 @@ int main(int argc, char** argv) {
         if (tr[i].t > resumeAt) maxStep = std::max(maxStep, std::fabs(tr[i].pose.vecPosition[0] - tr[i - 1].pose.vecPosition[0]));
     CHECK(maxStep < 0.01, "recovery step %.4f m", maxStep);
 
-    if (pipeTest) {
+    {
         std::printf("body model: explicit mapping, raw bypassed HMD, toggle, stale waist rotation\n");
         PipeRequest("filter off");
         PipeRequest("set smoothing 0");
@@ -450,6 +461,37 @@ int main(int argc, char** argv) {
         headPose.poseIsValid = true; headPose.vecPosition[0] += .1;
         send(1,headPose); send(4,right);
         CHECK(std::abs(lastRight().vecPosition[0]-heldRight) < 1e-9,"hand toggle off changed held position");
+
+        std::printf("foot: role from SteamVR, a jump out of the body's reach is refused, the leg follows\n");
+        PipeRequest("filter off");
+        PipeRequest("set bodyEnabled true");
+        CHECK(PipeRequest("set outlierEnabled true").find("\"outlierEnabled\":true") != std::string::npos,"outlier toggle");
+        PipeRequest("filter on");
+        headPose.vecPosition[0] = 1;
+        auto foot = MakePose(1.1,0,vr::TrackingResult_Running_OK,true); foot.vecPosition[1] = .1;
+        for (int i = 0; i < 260; ++i) {
+            send(1,headPose); send(7,foot); std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        const auto footDevices = PipeRequest("devices");
+        CHECK(footDevices.find("\"part\":\"rightFoot\"") != std::string::npos,"SteamVR role not used: %s",footDevices.c_str());
+        CHECK(footDevices.find("\"legReady\":true") != std::string::npos,"leg not learned: %s",footDevices.c_str());
+        auto flown = foot; flown.vecPosition[0] = 4; flown.vecPosition[1] = 2.5; // lighthouse says OK
+        for (int i = 0; i < 100; ++i) {
+            send(1,headPose); send(7,flown); std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        auto lastFoot = [&] {
+            std::lock_guard lock(ctx->host.m);
+            for (auto it = ctx->host.received.rbegin(); it != ctx->host.received.rend(); ++it)
+                if (it->device == 7) return it->pose;
+            return vr::DriverPose_t{};
+        };
+        CHECK(std::abs(lastFoot().vecPosition[0]-1.1) < .05 && std::abs(lastFoot().vecPosition[1]-.1) < .05,"flown foot got through: %.3f %.3f",lastFoot().vecPosition[0],lastFoot().vecPosition[1]);
+        CHECK(PipeRequest("devices").find("\"outliers\":1") != std::string::npos,"refusal not counted");
+
+        // Turned off while held, with the stream silent: the last pose SteamVR keeps must say "not tracked".
+        PipeRequest("filter off");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(!lastFoot().poseIsValid,"a held pose stayed valid after turning correction off");
     }
     std::printf("Cleanup\n"); provider->Cleanup(); FreeLibrary(dll); std::printf("unloaded\n");
     timeEndPeriod(1);

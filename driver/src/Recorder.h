@@ -31,6 +31,7 @@ public:
         uint64_t dropped = 0;
         uint64_t bytesWritten = 0;
         double seconds = 0.0;
+        bool writeFailed = false; // the disk refused data: recording stopped by itself
     };
 
     // Called on the writer thread (never on a producer thread).
@@ -54,6 +55,7 @@ public:
     void PushImu(uint32_t deviceIndex, const void* samples, uint32_t count, uint32_t structSize);
 
 private:
+    void FinishFile(); // writer thread and file, caller holds lifecycleMutex_
     static constexpr size_t kMaxPendingBytes = 64ull << 20; // drop rather than grow unbounded
     static constexpr uint32_t kMaxDevices = 64;
 
@@ -74,6 +76,7 @@ private:
     std::mutex lifecycleMutex_; // serializes Start/Stop
     std::thread writer_;
     FILE* file_ = nullptr;
+    std::atomic<bool> writeFailed_{false};
     std::string path_;
     std::atomic<uint64_t> bytesWritten_{0};
     int64_t qpcStart_ = 0;

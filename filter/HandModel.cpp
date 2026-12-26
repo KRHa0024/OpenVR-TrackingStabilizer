@@ -2,6 +2,7 @@
 
 namespace ots::filter {
 using namespace math;
+namespace { constexpr double kLongestArm = .95; } // metres, shoulder to controller
 
 void HandModel::Configure(const HandConfig& c, const BodyConfig& neck) {
     if (c.enabled != cfg_.enabled || c.side != cfg_.side || c.shoulderWidth != cfg_.shoulderWidth ||
@@ -15,6 +16,7 @@ void HandModel::Configure(const HandConfig& c, const BodyConfig& neck) {
 
 void HandModel::Reset() {
     ready_ = lossReady_ = haveOtherAtLoss_ = haveForearm_ = armReady_ = false;
+    learnedReach_ = 0;
     headTime_ = otherTime_ = healthyTime_ = stableSince_ = lossTime_ = -1;
 }
 
@@ -55,9 +57,10 @@ void HandModel::Observe(const vr::DriverPose_t& hand, double t) {
     }
     const Vec shoulder = neck + Rotate(yaw,{cfg_.side*cfg_.shoulderWidth*.5,-.10,0});
     const double reach = Length(WorldPosition(hand)-shoulder);
-    if (!std::isfinite(reach) || reach < .05 || reach > cfg_.armReach+.05) {
+    if (!std::isfinite(reach) || reach < .05 || reach > std::max(cfg_.armReach,kLongestArm)+.05) {
         ready_ = false; stableSince_ = -1; return;
     }
+    if (reach > learnedReach_) learnedReach_ += (std::min(reach,kLongestArm)-learnedReach_)*.02;
     if (stableSince_ < 0 || t < healthyTime_ || t-healthyTime_ > .1) stableSince_ = t;
     healthyTime_ = t;
     ready_ = t-stableSince_ >= .1;
@@ -80,7 +83,7 @@ void HandModel::BeginLoss(Vec output, Quat rotation, double t, double lostSince)
     handOffset_ = output-(neck+shoulderOffset_);
     const double reach = Length(handOffset_);
     // Refuse a bad fit rather than pulling the hand inward on loss onset.
-    if (!Finite(output) || reach < .05 || reach > cfg_.armReach) return;
+    if (!Finite(output) || reach < .05 || reach > ArmReach()+.02) return;
     neckAtLoss_ = previousNeck_ = neck;
     haveOtherAtLoss_ = Other(t,&otherAtLoss_);
     lossTime_ = std::min(t,lostSince); // the time limit counts from the loss

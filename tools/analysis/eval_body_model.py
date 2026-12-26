@@ -56,6 +56,7 @@ def main():
     ap.add_argument("--replay", type=Path, default=Path("build/tools/ots-replay/Release/ots-replay.exe"))
     ap.add_argument("--out", type=Path, default=Path("build/body-eval"))
     ap.add_argument("--duration", type=float, default=1.0)
+    ap.add_argument("--no-rotation", action="store_true", help="mask the rotation as well, as after lighthouse resets tracking")
     args = ap.parse_args()
     if not math.isfinite(args.duration) or args.duration <= 0:
         ap.error("duration must be positive and finite")
@@ -121,6 +122,8 @@ def main():
         command = [str(args.replay.resolve()), str(args.recording.resolve()), "-o", str(output.resolve())]
         command += (["--mask-device", str(waist["index"]), "--reference-hmd", str(head["index"]), "--set", f"handEnabled={enabled}"]
                     if args.hand else ["--body-waist", str(waist["index"]), "--body-hmd", str(head["index"]), "--set", f"bodyEnabled={enabled}"])
+        if args.no_rotation:
+            command += ["--mask-invalid"]
         for begin, end in masks:
             command += ["--mask", f"{begin:.9f}:{end:.9f}"]
         subprocess.run(command, check=True)

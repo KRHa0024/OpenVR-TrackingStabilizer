@@ -95,6 +95,8 @@ bool SetConfig(Config& c, const std::string& kv) {
     if (k == "suspectEnabled") { c.suspectEnabled = v != 0; return true; }
     if (k == "holdReportsValid") { c.holdReportsValid = v != 0; return true; }
     if (k == "bodyEnabled") { c.body.enabled = v != 0; return true; }
+    if (k == "outlierEnabled") { c.outlier.enabled = v != 0; return true; }
+    if (k == "outlierJump") { c.outlier.jump = v; return v > 0; }
     if (k == "handEnabled") { c.hand.enabled = v != 0; return true; }
     if (k == "handShoulderWidth") { c.hand.shoulderWidth = v; return v >= .2 && v <= .6; }
     if (k == "handArmReach") { c.hand.armReach = v; return v >= .3 && v <= 1.2; }
@@ -119,25 +121,29 @@ std::string DefaultOutput(const std::string& in) {
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: ots-replay <in.otsrec> [-o out.otsrec] [--hmd] [--emit-hz 250] [--set key=value ...]\n"
-                             "  [--body-waist N --body-hmd N --set bodyEnabled=1] [--mask start:end ...]\n"
-                             "  [--reference-hmd N --set handEnabled=1] [--mask-device N ... --mask start:end ...]\n");
+                             "  [--body-waist N --body-left-foot N --body-right-foot N --body-hmd N --set bodyEnabled=1] [--mask start:end ...]\n"
+                             "  [--reference-hmd N --set handEnabled=1] [--mask-device N ... --mask start:end ...] [--mask-invalid]\n");
         return 2;
     }
     std::string inPath = argv[1], outPath;
     bool includeHmd = false;
     double emitHz = 250;
     Config cfg;
-    int waistIndex = -1, headIndex = -1;
+    int waistIndex = -1, headIndex = -1, leftFoot = -1, rightFoot = -1;
     std::vector<std::pair<double,double>> masks;
     std::vector<int> maskDevices;
+    bool maskInvalid = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "-o" && i + 1 < argc) outPath = argv[++i];
         else if (a == "--hmd") includeHmd = true;
         else if (a == "--emit-hz" && i + 1 < argc) emitHz = std::atof(argv[++i]);
         else if (a == "--body-waist" && i+1 < argc) waistIndex = std::atoi(argv[++i]);
+        else if (a == "--body-left-foot" && i+1 < argc) leftFoot = std::atoi(argv[++i]);
+        else if (a == "--body-right-foot" && i+1 < argc) rightFoot = std::atoi(argv[++i]);
         else if ((a == "--body-hmd" || a == "--reference-hmd") && i+1 < argc) headIndex = std::atoi(argv[++i]);
         else if (a == "--mask-device" && i+1 < argc) maskDevices.push_back(std::atoi(argv[++i]));
+        else if (a == "--mask-invalid") maskInvalid = true; // masked poses carry no rotation either
         else if (a == "--mask" && i+1 < argc) {
             double begin = 0, end = 0; char tail = 0;
             if (std::sscanf(argv[++i],"%lf:%lf%c",&begin,&end,&tail) != 2 || !std::isfinite(begin) || !std::isfinite(end) || begin < 0 || end <= begin) {
@@ -157,8 +163,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,"output must differ from input\n"); return 2;
     }
     if (!masks.empty() && maskDevices.empty() && waistIndex >= 0) maskDevices.push_back(waistIndex);
-    if ((cfg.body.enabled && (waistIndex < 0 || waistIndex == headIndex)) ||
-        ((cfg.body.enabled || cfg.hand.enabled || !masks.empty()) && headIndex < 0) ||
+    if ((cfg.body.enabled && ((waistIndex < 0 && leftFoot < 0 && rightFoot < 0) || waistIndex == headIndex)) ||
+        ((cfg.body.enabled || cfg.hand.enabled || cfg.outlier.enabled || !masks.empty()) && headIndex < 0) ||
         (!masks.empty() && maskDevices.empty())) {
         std::fprintf(stderr,"specify an HMD and explicit model/mask targets\n"); return 2;
     }
@@ -189,8 +195,9 @@ int main(int argc, char** argv) {
         return it->second == vr::TrackedDeviceClass_Controller || it->second == vr::TrackedDeviceClass_GenericTracker ||
                (includeHmd && it->second == vr::TrackedDeviceClass_HMD);
     };
-    if ((cfg.body.enabled && deviceClass[uint32_t(waistIndex)] != vr::TrackedDeviceClass_GenericTracker) ||
-        ((cfg.body.enabled || cfg.hand.enabled || !masks.empty()) && deviceClass[uint32_t(headIndex)] != vr::TrackedDeviceClass_HMD)) {
+    const std::vector<int> bodyTrackers{waistIndex, leftFoot, rightFoot};
+    if ((cfg.body.enabled && std::any_of(bodyTrackers.begin(), bodyTrackers.end(), [&](int d) { return d >= 0 && deviceClass[uint32_t(d)] != vr::TrackedDeviceClass_GenericTracker; })) ||
+        ((cfg.body.enabled || cfg.hand.enabled || cfg.outlier.enabled || !masks.empty()) && deviceClass[uint32_t(headIndex)] != vr::TrackedDeviceClass_HMD)) {
         std::fprintf(stderr,"body roles must map to a GenericTracker and an HMD in DeviceInfo\n"); return 2;
     }
     for (const int d : maskDevices) {
@@ -211,12 +218,14 @@ int main(int argc, char** argv) {
     auto qpcOf = [&](double t) { return header.qpcStart + int64_t(t * freq); };
 
     std::map<uint32_t, std::unique_ptr<TrackingFilter>> filters;
-    vr::DriverPose_t head{};
-    double headT = -1;
+    vr::DriverPose_t head{}, waist{};
+    double headT = -1, waistT = -1;
     vr::DriverPose_t rawHands[2]{};
     double rawHandTimes[2] = {-1,-1};
     auto references = [&](uint32_t d, TrackingFilter& f) {
         if (int(d) == waistIndex) f.SetBodyReference(head,headT);
+        f.SetOutlierReference(head,headT);
+        if (f.GetConfig().leg.enabled) f.SetLegReference(head,headT,waist,waistT);
         if (f.GetConfig().hand.enabled) {
             const int other = f.GetConfig().hand.side < 0 ? 1 : 0;
             f.SetHandReference(head,headT,rawHands[other],rawHandTimes[other]);
@@ -226,6 +235,7 @@ int main(int argc, char** argv) {
     std::map<uint32_t,uint64_t> bodySamples;
     std::map<uint32_t,int> handStatus;
     std::map<uint32_t,uint64_t> handSamples;
+    std::map<uint32_t,uint64_t> legSamples;
     long long processNs = 0, processCalls = 0;
     std::map<uint32_t, uint64_t> emittedCount, transitionsCount;
     auto flushTransitions = [&](uint32_t d, TrackingFilter& f) {
@@ -239,6 +249,7 @@ int main(int argc, char** argv) {
     };
     auto bodyEvent = [&](uint32_t d, TrackingFilter& f, double t) {
         if (f.HandActive()) ++handSamples[d];
+        if (f.LegActive()) ++legSamples[d];
         const int hand = f.HandActive() ? 3 : f.HandReady() ? 2 : 1;
         if (f.GetConfig().hand.enabled && handStatus[d] != hand) {
             handStatus[d] = hand;
@@ -277,6 +288,7 @@ int main(int argc, char** argv) {
                 if (f->Emit(nextTick, &e)) {
                     WritePose(out, qpcOf(nextTick), d, rec::kEmittedHookSlot, e);
                     ++emittedCount[d];
+                    if (int(d) == waistIndex) waist = e, waistT = nextTick;
                     bodyEvent(d,*f,nextTick);
                 }
                 flushTransitions(d, *f);
@@ -301,6 +313,7 @@ int main(int argc, char** argv) {
                 const bool masked = std::find(maskDevices.begin(),maskDevices.end(),int(ph.deviceIndex)) != maskDevices.end() &&
                     std::any_of(masks.begin(),masks.end(),[&](const auto& m) { return t >= m.first && t < m.second; });
                 if (masked) in.result = vr::TrackingResult_Calibrating_OutOfRange;
+                if (masked && maskInvalid) in.poseIsValid = false;
                 const int side = handSides[ph.deviceIndex];
                 if (side != 0) { const int hand = side < 0 ? 0 : 1; rawHands[hand] = in; rawHandTimes[hand] = t; }
                 if (!filtered(ph.deviceIndex)) {
@@ -313,6 +326,11 @@ int main(int argc, char** argv) {
                     c.body.enabled = cfg.body.enabled && int(ph.deviceIndex) == waistIndex;
                     c.hand.enabled = cfg.hand.enabled && side != 0;
                     c.hand.side = side;
+                    const int index = int(ph.deviceIndex);
+                    c.leg.enabled = cfg.body.enabled && (index == leftFoot || index == rightFoot);
+                    using ots::filter::BodyPart;
+                    c.outlier.part = side != 0 ? BodyPart::Hand : index == waistIndex ? BodyPart::Waist : index == leftFoot ? BodyPart::LeftFoot :
+                        index == rightFoot ? BodyPart::RightFoot : BodyPart::None;
                     f = std::make_unique<TrackingFilter>(c);
                 }
                 references(ph.deviceIndex,*f);
@@ -320,6 +338,7 @@ int main(int argc, char** argv) {
                 const vr::DriverPose_t o = f->Process(in, t);
                 processNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - c0).count();
                 ++processCalls;
+                if (int(ph.deviceIndex) == waistIndex) waist = o, waistT = t;
                 WritePose(out, r.h.qpc, ph.deviceIndex, ph.hookSlot, o);
                 flushTransitions(ph.deviceIndex, *f);
                 bodyEvent(ph.deviceIndex,*f,t);
@@ -333,8 +352,9 @@ int main(int argc, char** argv) {
     std::printf("%s -> %s\n", inPath.c_str(), outPath.c_str());
     std::printf("  Process(): %lld calls, average %.0f ns\n", processCalls, processCalls ? double(processNs) / processCalls : 0.0);
     for (auto& [d, f] : filters)
-        std::printf("  device %2u: transitions %llu, emitted %llu, steps limited %llu, final %s, body samples %llu, hand samples %llu\n", d,
+        std::printf("  device %2u: transitions %llu, emitted %llu, steps limited %llu, final %s, body samples %llu, hand samples %llu, leg samples %llu, outliers %llu\n", d,
                     (unsigned long long)transitionsCount[d], (unsigned long long)emittedCount[d],
-                    (unsigned long long)f->StepsLimited(), ToString(f->GetState()),(unsigned long long)bodySamples[d],(unsigned long long)handSamples[d]);
+                    (unsigned long long)f->StepsLimited(), ToString(f->GetState()),(unsigned long long)bodySamples[d],(unsigned long long)handSamples[d],
+                    (unsigned long long)legSamples[d],(unsigned long long)f->Outliers());
     return 0;
 }

@@ -73,11 +73,15 @@ FilterManager::Settings ServerProvider::ReadFilterSettings() {
     const auto waist = serials("bodyWaistSerial"), head = serials("bodyHmdSerial");
     if (waist.size() == 1) s.bodyWaistSerial = waist.front();
     if (head.size() == 1) s.bodyHmdSerial = head.front();
+    const auto left = serials("bodyLeftFootSerial"), right = serials("bodyRightFootSerial");
+    if (left.size() == 1) s.bodyLeftFootSerial = left.front();
+    if (right.size() == 1) s.bodyRightFootSerial = right.front();
     filter::Config& c = s.filter;
     c.smoothing = std::clamp(GetNumberSetting("smoothing", 0), 0.0, 100.0) / 100.0;
     c.body.enabled = GetBoolSetting("bodyEnabled", false);
     s.imuEnabled = GetBoolSetting("imuEnabled", false);
     c.hand.enabled = GetBoolSetting("handEnabled", false);
+    c.outlier.enabled = GetBoolSetting("outlierEnabled", false);
     c.hand.shoulderWidth = std::clamp(GetNumberSetting("handShoulderWidthCm",36),20.0,60.0)*.01;
     c.hand.armReach = std::clamp(GetNumberSetting("handArmReachCm",70),30.0,120.0)*.01;
     c.hand.maxPrediction = std::clamp(GetNumberSetting("handMaxPredictionMs",3000),100.0,3000.0)*.001;
@@ -127,7 +131,7 @@ vr::EVRInitError ServerProvider::Init(vr::IVRDriverContext* pDriverContext) {
         DriverLog("filter not started: pose hook is not installed");
     }
 
-    pipe_.Start(kPipeName, [this](std::string_view line) { return HandleCommand(line); });
+    pipe_.Start(PipeName().c_str(), [this](std::string_view line) { return HandleCommand(line); });
 
     if (GetBoolSetting("autoRecord", false)) {
         const std::string result = StartRecording("auto");
@@ -165,7 +169,10 @@ std::string ServerProvider::HandleCommand(std::string_view line) {
     if (cmd == "status") return StatusJson();
     if (cmd == "start") return StartRecording(arg);
     if (cmd == "stop") {
-        if (!recorder_.IsRecording()) return Error("not recording");
+        if (!recorder_.IsRecording()) {
+            recorder_.Stop(); // closes the file if recording ended on a write error
+            return Error("not recording");
+        }
         recorder_.PushText(rec::RecordType::Note, "recording stopped: client request");
         const std::string path = recorder_.GetStats().path;
         recorder_.Stop();
@@ -243,7 +250,7 @@ std::string ServerProvider::StatusJson() {
       << ",\"path\":" << JsonEscape(s.path)
       << ",\"seconds\":" << s.seconds
       << ",\"poses\":" << s.poses << ",\"logs\":" << s.logs << ",\"markers\":" << s.markers
-      << ",\"dropped\":" << s.dropped << ",\"bytes\":" << s.bytesWritten
+      << ",\"writeFailed\":" << (s.writeFailed ? "true" : "false") << ",\"dropped\":" << s.dropped << ",\"bytes\":" << s.bytesWritten
       << ",\"hooks\":{";
     for (int i = 0; i < HookStatus::kPoseSlots; ++i)
         o << "\"pose" << i << "\":" << JsonEscape(hs.pose[i].installed ? hs.pose[i].interfaceName
