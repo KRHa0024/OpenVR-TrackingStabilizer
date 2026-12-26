@@ -76,21 +76,13 @@ public:
         }
         for (int i = 0; i < n; ++i) mesh_.indices.insert(mesh_.indices.end(), {base, base + 1 + i, base + 1 + (i + 1) % n});
     }
-    void Ring(Rml::Vector2f c, float r, float width, Rml::ColourbPremultiplied col, bool dashed = false) {
+    void Ring(Rml::Vector2f c, float r, float width, Rml::ColourbPremultiplied col) {
         const int n = 32;
         for (int i = 0; i < n; ++i) {
-            if (dashed && i % 2) continue;
             const float a0 = 2 * kPi * i / n, a1 = 2 * kPi * (i + 1) / n;
             const Rml::Vector2f u0(std::cos(a0), std::sin(a0)), u1(std::cos(a1), std::sin(a1));
             Quad(c + u0 * (r - width / 2), c + u0 * (r + width / 2), c + u1 * (r + width / 2), c + u1 * (r - width / 2), col);
         }
-    }
-    // Convex polygon (or a fan around its first point).
-    void Fan(const std::vector<Rml::Vector2f>& pts, Rml::ColourbPremultiplied col) {
-        if (pts.size() < 3) return;
-        const int base = int(mesh_.vertices.size());
-        for (auto p : pts) Vertex(p, col);
-        for (int i = 1; i + 1 < int(pts.size()); ++i) mesh_.indices.insert(mesh_.indices.end(), {base, base + i, base + i + 1});
     }
     void Render(Rml::RenderManager& rm, Rml::Vector2f offset) {
         if (mesh_.indices.empty()) return;
@@ -123,27 +115,27 @@ protected:
         const Rml::Vector2f size = GetBox().GetSize(Rml::BoxArea::Content) / dp;
         const Rml::Vector2f origin = GetAbsoluteOffset(Rml::BoxArea::Content);
         const size_t n = sc.lanes.size();
-        if (n == 0 || size.x < 50 || size.y < 50) return;
+        if (n == 0 || size.x < 50 || size.y < 20) return;
         const SceneColors& c = sc.colors;
-        constexpr float kLeft = 10, kRight = 14, kAxis = 28, kMaxCm = 40;
-        const float laneH = (size.y - kAxis) / float(n);
+        constexpr float kMaxCm = 40;
+        const float laneH = size.y / float(n);
+        const float strip = laneH > 45 ? 9.0f : 5.0f, margin = laneH > 45 ? 10.0f : 6.0f;
         const double t0 = sc.now - sc.span;
-        auto X = [&](double t) { return kLeft + float((t - t0) / sc.span) * (size.x - kLeft - kRight); };
+        auto X = [&](double t) { return std::clamp(float((t - t0) / sc.span), 0.0f, 1.0f) * size.x; };
 
         MeshBuilder mb(dp);
         for (size_t li = 0; li < n; ++li) {
             const LaneSeries& lane = sc.lanes[li];
-            const float top = li * laneH, bottom = top + laneH - 12, plotTop = top + 22;
+            const float top = li * laneH, bottom = top + laneH - margin, plotTop = top + strip + 7;
             auto Y = [&](float cm) { return bottom - std::min(cm, kMaxCm) / kMaxCm * (bottom - plotTop); };
-            if (li > 0) mb.Rect(0, top, size.x, 1, Col(c.line));
-            mb.Rect(kLeft, bottom, size.x - kLeft - kRight, 1, Col(c.text, 0.14f));
-            mb.Polyline({{kLeft, Y(kMaxCm / 2)}, {size.x - kRight, Y(kMaxCm / 2)}}, 1, Col(c.text, 0.07f), 3);
+            mb.Rect(0, bottom, size.x, 1, Col(c.line));
+            if (!lane.samples) continue;
 
             // Visible samples and the anchor (mean corrected position).
-            std::vector<const LaneSeries::Sample*> vis;
+            std::vector<const TraceSample*> vis;
             Vec3 mean;
-            for (const auto& s : lane.samples)
-                if (s.t >= t0 - 0.2 && s.t <= sc.now + 0.05) {
+            for (const auto& s : *lane.samples)
+                if (s.t >= t0 && s.t <= sc.now + 0.05) {
                     vis.push_back(&s);
                     mean.x += s.out.x, mean.y += s.out.y, mean.z += s.out.z;
                 }
@@ -159,7 +151,7 @@ protected:
                 const float x0 = X(vis[i]->t), x1 = X(vis[j - 1]->t);
                 const Rgb& sc0 = lost ? c.lost : c.hold;
                 const float stripA = lost ? 1.0f : vis[i]->state == 'H' ? 1.0f : vis[i]->state == 'P' ? 0.55f : 0.3f;
-                mb.Rect(x0, top + 8, std::max(2.0f, x1 - x0), 4, Col(sc0, stripA));
+                mb.Rect(x0, top + strip, std::max(2.0f, x1 - x0), 3, Col(sc0, stripA));
                 for (size_t k = i + 1; k < j; ++k) {
                     const auto* a = vis[k - 1];
                     const auto* b = vis[k];
@@ -178,12 +170,12 @@ protected:
                 if (s->rawValid) {
                     raw.push_back({X(s->t), Y(Dist(s->raw, mean) * 100)});
                 } else {
-                    mb.Polyline(raw, 1.5f, Col(lane.corrected ? c.dim : c.lost), 5);
+                    mb.Polyline(raw, 1, Col(lane.corrected ? c.dim : c.lost), 3);
                     raw.clear();
                 }
             }
-            mb.Polyline(raw, 1.5f, Col(lane.corrected ? c.dim : c.lost), 5);
-            mb.Polyline(out, 2.5f, Col(c.accentText));
+            mb.Polyline(raw, 1, Col(lane.corrected ? c.dim : c.lost), 3);
+            mb.Polyline(out, 1.4f, Col(c.accent));
         }
         mb.Render(*GetRenderManager(), origin);
     }
@@ -273,20 +265,23 @@ protected:
         while (int(labels_.size()) < int(texts_.size())) {
             Rml::ElementPtr e = GetOwnerDocument()->CreateElement("span");
             e->SetClass("label", true);
+            e->SetProperty("display", "none");
             labels_.push_back(AppendChild(std::move(e)));
+            shown_.push_back({});
         }
         for (size_t i = 0; i < labels_.size(); ++i) {
             Rml::Element* e = labels_[i];
-            if (i >= texts_.size()) {
-                e->SetProperty("display", "none");
-                continue;
+            // Only what changed: setting a property lays the document out again even when it is the same.
+            Text& was = shown_[i];
+            const Text now = i < texts_.size() ? Text{{std::round(texts_[i].pos.x), std::round(texts_[i].pos.y)}, texts_[i].text, texts_[i].color} : Text{};
+            if (now.text.empty() != was.text.empty()) e->SetProperty("display", now.text.empty() ? "none" : "inline-block");
+            if (now.text != was.text) e->SetInnerRML(now.text);
+            if (now.color != was.color && !now.color.empty()) e->SetProperty("color", now.color);
+            if (now.pos != was.pos) {
+                e->SetProperty("left", Rml::ToString(now.pos.x) + "dp");
+                e->SetProperty("top", Rml::ToString(now.pos.y) + "dp");
             }
-            const Text& t = texts_[i];
-            e->SetProperty("display", "inline-block");
-            if (e->GetInnerRML() != t.text) e->SetInnerRML(t.text);
-            e->SetProperty("left", Rml::ToString(t.pos.x) + "dp");
-            e->SetProperty("top", Rml::ToString(t.pos.y - 16) + "dp");
-            e->SetProperty("color", t.color);
+            was = now;
         }
     }
 
@@ -296,10 +291,9 @@ protected:
         for (const Prim& p : prims_) {
             switch (p.kind) {
             case Prim::LineK: mb.Polyline(p.pts, p.width, p.color, p.dash); break;
-            case Prim::FillK: mb.Fan(p.pts, p.color); break;
             case Prim::DotK: mb.Circle(p.pts[0], p.width, p.color); break;
-            case Prim::RingK: mb.Ring(p.pts[0], p.width, 2.5f, p.color, p.dash > 0); break;
-            case Prim::SquareK: mb.Rect(p.pts[0].x - 7, p.pts[0].y - 7, 14, 14, p.color); break;
+            case Prim::RingK: mb.Ring(p.pts[0], p.width, 1.4f, p.color); break;
+            case Prim::SquareK: mb.Rect(p.pts[0].x - 3.5f, p.pts[0].y - 3.5f, 7, 7, p.color); break;
             }
         }
         mb.Render(*GetRenderManager(), origin);
@@ -307,7 +301,7 @@ protected:
 
 private:
     struct Prim {
-        enum Kind { LineK, FillK, DotK, RingK, SquareK } kind;
+        enum Kind { LineK, DotK, RingK, SquareK } kind;
         std::vector<Rml::Vector2f> pts;
         Rml::ColourbPremultiplied color;
         float width = 1;
@@ -331,42 +325,63 @@ private:
     void Line(std::vector<Rml::Vector2f> pts, const Rgb& c, float a, float w, float dash = 0) {
         prims_.push_back({Prim::LineK, std::move(pts), Col(c, a), w, dash});
     }
-    void Device(const MapItem& it, Rml::Vector2f p, float r, Rml::Vector2f* rawP, const std::string& text) {
+    void Device(const MapItem& it, Rml::Vector2f p, Rml::Vector2f* rawP) {
         const SceneColors& c = Scene().colors;
+        constexpr float r = 3.2f;
         if (rawP) {
-            Line({p, *rawP}, c.lost, 0.8f, 1.5f, 4);
-            prims_.push_back({Prim::RingK, {*rawP}, Col(c.lost), r * 0.8f, 1});
+            Line({p, *rawP}, c.lost, 0.8f, 1, 3);
+            prims_.push_back({Prim::RingK, {*rawP}, Col(c.lost), r, 0});
         }
-        if (it.state != 'T' && it.state != 'L') prims_.push_back({Prim::RingK, {p}, Col(c.hold), r + 4, 0});
+        if (it.state != 'T' && it.state != 'L') prims_.push_back({Prim::RingK, {p}, Col(c.hold), r + 3, 0});
         prims_.push_back({Prim::DotK, {p}, Col(StateColor(it.state)), r, 0});
-        texts_.push_back({{p.x + r + (it.state == 'T' ? 4 : 10), p.y - r + 4}, text, Css(c.text)});
+        Label(p, it.label, c.text);
+    }
+
+    // 12 dp text on an 18 dp line (app.rcss); PlaceLabels moves it beside the point.
+    void Label(Rml::Vector2f p, const std::string& text, const Rgb& color) { texts_.push_back({p, text, Css(color)}); }
+    // Rough width: ASCII about 7 dp, Japanese (3 bytes a glyph) about 12 dp.
+    static float Width(const std::string& s) {
+        float w = 0;
+        for (unsigned char ch : s) w += ch < 0x80 ? 7.0f : 4.0f;
+        return w;
     }
 
     void Build() {
         prims_.clear();
         texts_.clear();
         const UiScene& sc = Scene();
-        const SceneColors& c = sc.colors;
         const Rml::Vector2f size = GetBox().GetSize(Rml::BoxArea::Content) / DpRatio(this);
         if (size.x < 50 || size.y < 50) return;
         if (sc.mapMode == MapMode::ThreeD) Build3D(sc, size);
         else Build2D(sc, size, sc.mapMode == MapMode::Side);
-        // Devices close together would print their labels on top of each other: move a label down a
-        // line while it overlaps one placed before it (labels are short serial tails, ~8 dp a glyph).
-        for (size_t i = 0; i < texts_.size(); ++i) {
-            const float wi = 8.0f * texts_[i].text.size();
-            for (int tries = 0; tries < 6; ++tries) {
-                bool overlap = false;
-                for (size_t j = 0; j < i && !overlap; ++j) {
-                    const float wj = 8.0f * texts_[j].text.size();
-                    overlap = texts_[i].pos.x < texts_[j].pos.x + wj && texts_[j].pos.x < texts_[i].pos.x + wi &&
-                              std::fabs(texts_[i].pos.y - texts_[j].pos.y) < 15;
-                }
-                if (!overlap) break;
-                texts_[i].pos.y += 15;
+        PlaceLabels();
+    }
+
+    // Devices bunch up on a body: each label takes the first free place around its point, clear of the
+    // other points and of the labels placed before it. With none free it is left out.
+    void PlaceLabels() {
+        struct Box {
+            float x, y, w, h;
+        };
+        std::vector<Box> taken;
+        for (const Text& t : texts_) taken.push_back({t.pos.x - 3, t.pos.y - 3, 6, 6});
+        std::vector<Text> placed;
+        for (const Text& t : texts_) {
+            if (t.text.empty()) continue;
+            const float w = Width(t.text), right = t.pos.x + 9, left = t.pos.x - 9 - w, mid = t.pos.x - w / 2;
+            for (const Rml::Vector2f at : {Rml::Vector2f(right, t.pos.y - 9), Rml::Vector2f(left, t.pos.y - 9), Rml::Vector2f(right, t.pos.y - 18),
+                                           Rml::Vector2f(left, t.pos.y - 18), Rml::Vector2f(right, t.pos.y), Rml::Vector2f(left, t.pos.y),
+                                           Rml::Vector2f(mid, t.pos.y - 24), Rml::Vector2f(mid, t.pos.y + 6)}) {
+                const Box b{at.x, at.y + 3, w, 12}; // the glyphs within the 18 dp line
+                bool clear = true;
+                for (const Box& o : taken) clear = clear && !(b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
+                if (!clear) continue;
+                taken.push_back(b);
+                placed.push_back({at, t.text, t.color});
+                break;
             }
         }
-        (void)c;
+        texts_ = std::move(placed);
     }
 
     void Build2D(const UiScene& sc, Rml::Vector2f size, bool side) {
@@ -380,51 +395,43 @@ private:
         for (const MapItem& it : sc.map) ext(it.pos);
         if (side) minV = std::min(minV, 0.0f), maxV = std::max(maxV, 0.0f);
         minH -= 0.6f, maxH += 0.6f, minV -= 0.6f, maxV += 0.6f;
-        const float plotH = size.y - 36;
+        const float plotH = size.y;
         const float scale = std::min(size.x / (maxH - minH), plotH / (maxV - minV));
         const float cx = size.x / 2, cy = plotH / 2, mh = (minH + maxH) / 2, mv = (minV + maxV) / 2;
         auto S = [&](float h, float v) { return Rml::Vector2f(cx + (h - mh) * scale, cy + (v - mv) * scale); };
 
+        // The grid and the floor fill the view, whichever way round it is limited.
+        minH = mh - cx / scale, maxH = mh + cx / scale, minV = mv - cy / scale, maxV = mv + cy / scale;
         for (int g = int(std::floor(minH)); g <= maxH; ++g) Line({S(float(g), minV), S(float(g), maxV)}, c.text, 0.08f, 1);
         for (int g = int(std::floor(minV)); g <= maxV; ++g) Line({S(minH, float(g)), S(maxH, float(g))}, c.text, 0.08f, 1);
         if (side) {
-            Line({S(minH, 0), S(maxH, 0)}, c.text, 0.4f, 2);
+            Line({S(minH, 0), S(maxH, 0)}, c.text, 0.4f, 1);
         } else if (sc.playArea.size() == 4) {
             std::vector<Rml::Vector2f> pa;
             for (const Vec3& p : sc.playArea) pa.push_back(S(p.x, p.z));
-            prims_.push_back({Prim::FillK, pa, Col(c.accent, 0.06f)});
             pa.push_back(pa.front());
-            Line(pa, c.accent, 0.9f, 2);
+            Line(pa, c.accent, 0.9f, 1.2f);
         }
         for (const MapItem& it : sc.map) {
             if (it.kind != MapItem::BaseStation) continue;
             const Rml::Vector2f p = S(it.pos.x, vert(it.pos));
             const float fh = it.forward.x, fv = side ? -it.forward.y : it.forward.z;
-            const float head = std::atan2(fv, fh), half = (side ? it.fovV : it.fovH) / 2 * kPi / 180, reach = 2.5f * scale;
-            std::vector<Rml::Vector2f> fan{p};
-            for (int i = 0; i <= 16; ++i) {
-                const float a = head - half + 2 * half * i / 16;
-                fan.push_back(p + Rml::Vector2f(std::cos(a), std::sin(a)) * reach);
-            }
-            prims_.push_back({Prim::FillK, fan, Col(c.beacon, it.sleeping ? 0.03f : 0.10f)});
-            const Rml::Vector2f tip = p + Rml::Vector2f(std::cos(head), std::sin(head)) * 20.0f;
-            const Rml::Vector2f l = p + Rml::Vector2f(std::cos(head + 2.5f), std::sin(head + 2.5f)) * 13.0f;
-            const Rml::Vector2f r = p + Rml::Vector2f(std::cos(head - 2.5f), std::sin(head - 2.5f)) * 13.0f;
-            prims_.push_back({Prim::FillK, {tip, l, r}, Col(it.sleeping ? c.dim : c.beacon)});
-            texts_.push_back({{p.x + 14, p.y + 20}, it.label, Css(c.beacon)});
+            const Rgb& col = it.sleeping ? c.dim : c.beacon;
+            const float len = std::sqrt(fh * fh + fv * fv);
+            if (len > 1e-3f) Line({p, p + Rml::Vector2f(fh, fv) * (24 / len)}, col, 0.9f, 1.4f);
+            prims_.push_back({Prim::SquareK, {p}, Col(col)});
+            Label(p, it.label, c.dim);
+        }
+        for (const Skeleton& k : sc.skeletons) {
+            std::vector<Rml::Vector2f> pts;
+            for (const Vec3& j : k.joints) pts.push_back(S(j.x, vert(j)));
+            Line(pts, k.estimating ? c.hold : c.dim, 0.9f, 1.4f);
         }
         for (const MapItem& it : sc.map) {
             if (it.kind != MapItem::Device) continue;
             const Rml::Vector2f p = S(it.pos.x, vert(it.pos));
             Rml::Vector2f raw = S(it.raw.x, vert(it.raw));
-            Device(it, p, 5, it.showRaw ? &raw : nullptr, it.label);
-        }
-        for (const Skeleton& k : sc.skeletons) { // body model joints
-            const Rgb& col = k.estimating ? c.hold : c.accentText;
-            std::vector<Rml::Vector2f> pts;
-            for (const Vec3& j : k.joints) pts.push_back(S(j.x, vert(j)));
-            Line(pts, col, 0.9f, 2);
-            for (size_t i = 0; i + 1 < pts.size(); ++i) prims_.push_back({Prim::DotK, {pts[i]}, Col(col), 3, 0}); // the hand has its own dot
+            Device(it, p, it.showRaw ? &raw : nullptr);
         }
     }
 
@@ -448,7 +455,7 @@ private:
         const float cp = std::cos(sc.camPitch);
         const V3 eye = add(target, mul(V3{cp * std::sin(sc.camYaw), std::sin(sc.camPitch), cp * std::cos(sc.camYaw)}, sc.camDistance));
         const V3 fwd = norm(sub(target, eye)), right = norm(cross(fwd, V3{0, 1, 0})), up = cross(right, fwd);
-        const float focal = size.y * 0.95f, cx = size.x / 2, cy = size.y / 2 - 8, kNear = 0.1f;
+        const float focal = size.y * 0.95f, cx = size.x / 2, cy = size.y / 2, kNear = 0.1f;
         auto view = [&](V3 p) {
             const V3 d = sub(p, eye);
             return V3{dot(d, right), dot(d, up), dot(d, fwd)};
@@ -475,33 +482,24 @@ private:
                 pa.push_back(ok ? proj(v) : Rml::Vector2f());
             }
             if (ok) {
-                prims_.push_back({Prim::FillK, pa, Col(c.accent, 0.08f)});
                 pa.push_back(pa.front());
-                Line(pa, c.accent, 0.9f, 2.5f);
+                Line(pa, c.accent, 0.9f, 1.2f);
             }
         }
         for (const MapItem& it : sc.map) {
             if (it.kind != MapItem::BaseStation) continue;
             const V3 apex = v3(it.pos), f = norm(v3(it.forward));
-            const V3 r = norm(cross(f, V3{0, 1, 0})), u = cross(r, f);
-            const float len = 1.2f, th = std::tan(it.fovH / 2 * kPi / 180) * len, tv = std::tan(it.fovV / 2 * kPi / 180) * len;
-            const V3 base = add(apex, mul(f, len));
-            const V3 cs[4] = {add(add(base, mul(r, th)), mul(u, tv)), add(sub(base, mul(r, th)), mul(u, tv)),
-                              sub(sub(base, mul(r, th)), mul(u, tv)), sub(add(base, mul(r, th)), mul(u, tv))};
             const Rgb& col = it.sleeping ? c.dim : c.beacon;
-            for (int i = 0; i < 4; ++i) {
-                line(apex, cs[i], col, 1.2f, 0.45f);
-                line(cs[i], cs[(i + 1) % 4], col, 1.2f, 0.45f);
-            }
-            line(apex, add(apex, mul(f, 0.35f)), col, 3, 1);
-            line(apex, {apex.x, 0, apex.z}, col, 1, 0.25f);
+            line(apex, add(apex, mul(f, 0.5f)), col, 1.4f, 0.9f);
             const V3 v = view(apex);
             if (v.z > kNear) {
                 const Rml::Vector2f p = proj(v);
                 prims_.push_back({Prim::SquareK, {p}, Col(col)});
-                texts_.push_back({{p.x + 10, p.y - 12}, it.label, Css(col)});
+                Label(p, it.label, c.dim);
             }
         }
+        for (const Skeleton& k : sc.skeletons)
+            for (size_t i = 0; i + 1 < k.joints.size(); ++i) line(v3(k.joints[i]), v3(k.joints[i + 1]), k.estimating ? c.hold : c.dim, 1.4f, 0.9f);
         std::vector<std::pair<float, const MapItem*>> order;
         for (const MapItem& it : sc.map)
             if (it.kind == MapItem::Device) {
@@ -510,26 +508,17 @@ private:
             }
         std::sort(order.begin(), order.end(), [](auto& a, auto& b) { return a.first > b.first; }); // far first
         for (auto [z, it] : order) {
-            line(v3(it->pos), {it->pos.x, 0, it->pos.z}, c.text, 1, 0.25f);
             const Rml::Vector2f p = proj(view(v3(it->pos)));
-            const float rad = std::clamp(28 / z, 3.5f, 8.0f); // small enough to tell devices apart when they bunch up
             const V3 rv = view(v3(it->raw));
             Rml::Vector2f raw = rv.z > kNear ? proj(rv) : p;
-            Device(*it, p, rad, it->showRaw && rv.z > kNear ? &raw : nullptr, it->label);
-        }
-        for (const Skeleton& k : sc.skeletons) { // body model joints
-            const Rgb& col = k.estimating ? c.hold : c.accentText;
-            for (size_t i = 0; i + 1 < k.joints.size(); ++i) line(v3(k.joints[i]), v3(k.joints[i + 1]), col, 2.5f, 0.9f);
-            for (size_t i = 0; i + 1 < k.joints.size(); ++i) { // the hand / waist has its own dot
-                const V3 v = view(v3(k.joints[i]));
-                if (v.z > kNear) prims_.push_back({Prim::DotK, {proj(v)}, Col(col), std::clamp(18 / v.z, 2.5f, 5.0f), 0});
-            }
+            Device(*it, p, it->showRaw && rv.z > kNear ? &raw : nullptr);
         }
     }
 
     std::vector<Prim> prims_;
     std::vector<Text> texts_;
     std::vector<Rml::Element*> labels_;
+    std::vector<Text> shown_; // what each label shows now
     bool dragging_ = false, panning_ = false;
     Rml::Vector2f last_;
 };

@@ -16,7 +16,7 @@ public:
         std::function<void(float linesDown)> mouseWheel;
         std::function<void()> mouseLeave;
         std::function<void()> closed;                      // the user closed the window
-        std::function<void()> tick;                        // ~30 Hz while Windows' modal move / size loop runs
+        std::function<void()> tick;                        // ~60 Hz while Windows' modal move / size loop runs
         std::function<void()> showRequested;               // a second launch asked for the window
     };
 
@@ -27,6 +27,7 @@ public:
     void SetVisible(bool visible);
     bool Visible() const;   // shown and not minimised
     bool Minimized() const; // shown but minimised
+    bool InUse() const;     // in the foreground, or the pointer is over it
     // Handles queued window messages; returns false after WM_QUIT.
     bool PumpMessages();
     void Present(ID3D11Texture2D* uiTexture);           // any size; the back buffer follows it

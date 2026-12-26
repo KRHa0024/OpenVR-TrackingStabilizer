@@ -25,12 +25,15 @@ public:
 
     // Creates the device and render target, initialises RmlUi and loads the fonts. Relative UI paths
     // (documents, images, icons) resolve against `baseDir`.
-    bool Init(int width, int height, const std::filesystem::path& baseDir);
+    // `adapterIndex`: the DXGI adapter the headset is on (SteamVR cannot share textures with another), -1 = default.
+    bool Init(int width, int height, const std::filesystem::path& baseDir, int adapterIndex = -1);
     void Shutdown();
-    // New render target size (the old texture is released: callers must not keep it).
+    // New render target size (the old texture is released: callers must not keep it). Keeps the old one on failure.
     bool Resize(int width, int height);
 
     void Render(Rml::Context* context);
+    // The graphics driver was reset or updated: nothing drawn from here on shows, only a new device helps.
+    bool DeviceLost() const { return !device_ || device_->GetDeviceRemovedReason() != S_OK; }
 
     ID3D11Device* Device() const { return device_; }
     ID3D11DeviceContext* Context() const { return context_; }

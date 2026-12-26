@@ -84,6 +84,7 @@ void DesktopWindow::Destroy() {
 
 bool DesktopWindow::Visible() const { return hwnd_ && visible_ && !IsIconic(hwnd_); }
 bool DesktopWindow::Minimized() const { return hwnd_ && visible_ && IsIconic(hwnd_); }
+bool DesktopWindow::InUse() const { return Visible() && (tracking_ || GetForegroundWindow() == hwnd_); }
 
 void DesktopWindow::SetVisible(bool visible) {
     if (!hwnd_ || visible == visible_) return;
@@ -228,7 +229,7 @@ LRESULT DesktopWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     // Windows runs its own message loop while the window is moved or resized: keep frames coming
     // from a timer, or the VR overlay and the window would freeze for the whole drag.
     case WM_ENTERSIZEMOVE:
-        SetTimer(hwnd_, 1, 33, nullptr);
+        SetTimer(hwnd_, 1, 16, nullptr); // Windows rounds it to its own tick, about 60 Hz
         return 0;
     case WM_EXITSIZEMOVE:
         KillTimer(hwnd_, 1);

@@ -5,7 +5,5 @@
 namespace ots {
 
 void PollVr(AppState& state);
-const char* TrackingResultName(int result);
-const char* DeviceClassName(int deviceClass);
 
 } // namespace ots

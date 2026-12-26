@@ -25,7 +25,8 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr const char* kGithubUrl = "https://github.com/KRHa0024";
-constexpr int kLogLines = 200;
+constexpr int kLogLines = 100; // all of them are laid out again whenever a text on the page changes
+constexpr size_t kTallRows = 6; // more devices than this get one-line rows
 
 // Device-specific steamvr.vrsettings keys and their slider ranges, in display order.
 struct ParamDef {
@@ -42,9 +43,36 @@ const ParamDef kParams[] = {
     {"blendMs", "pBlend", nullptr, 0, 500, 10, 200, "ms"},
     {"stepLimitCm", "pStepLimit", "groupWarp", 1, 20, 0.5f, 4.5f, "cm"},
     {"stepBlendMs", "pStepBlend", nullptr, 0, 500, 10, 150, "ms"},
-    {"handShoulderWidthCm", "pHandShoulder", "groupHand", 20, 60, 1, 36, "cm"},
-    {"handArmReachCm", "pHandReach", nullptr, 30, 120, 1, 70, "cm"},
-    {"handMaxPredictionMs", "pHandDuration", nullptr, 100, 3000, 100, 3000, "ms"},
+};
+
+// Values the driver now learns or fixes by itself. No sliders, but "reset to defaults" clears old edits.
+const std::pair<const char*, const char*> kHiddenDefaults[] = {{"handShoulderWidthCm", "36"}, {"handArmReachCm", "70"}, {"handMaxPredictionMs", "3000"}};
+
+// Switches on the body model page.
+struct ToggleDef {
+    const char* key; // pipe / vrsettings key
+    const char* text;
+    bool FilterConfig::*value;
+};
+const ToggleDef kToggles[] = {
+    {"handEnabled", "handToggle", &FilterConfig::handEnabled},
+    {"bodyEnabled", "bodyToggle", &FilterConfig::bodyEnabled},
+    {"outlierEnabled", "outlierToggle", &FilterConfig::outlierEnabled},
+    {"imuEnabled", "imuToggle", &FilterConfig::imuEnabled},
+};
+
+// Where devices are worn. `part` is the driver's name for it (FilterDeviceInfo::part).
+struct PartDef {
+    const char* key; // pipe / vrsettings key holding the chosen serial, empty = automatic
+    const char* part;
+    const char* text;
+    std::string FilterConfig::*serial;
+};
+const PartDef kParts[] = {
+    {"bodyWaistSerial", "waist", "partWaist", &FilterConfig::bodyWaistSerial},
+    {"bodyLeftFootSerial", "leftFoot", "partLeftFoot", &FilterConfig::bodyLeftFootSerial},
+    {"bodyRightFootSerial", "rightFoot", "partRightFoot", &FilterConfig::bodyRightFootSerial},
+    {"bodyHmdSerial", "", "partHmd", &FilterConfig::bodyHmdSerial},
 };
 
 float ConfigValue(const FilterConfig& f, const std::string& key) {
@@ -54,9 +82,6 @@ float ConfigValue(const FilterConfig& f, const std::string& key) {
     if (key == "blendMs") return f.blendMs;
     if (key == "stepLimitCm") return f.stepLimitCm;
     if (key == "stepBlendMs") return f.stepBlendMs;
-    if (key == "handShoulderWidthCm") return f.handShoulderWidthCm;
-    if (key == "handArmReachCm") return f.handArmReachCm;
-    if (key == "handMaxPredictionMs") return f.handMaxPredictionMs;
     return 0;
 }
 
@@ -102,8 +127,26 @@ bool IsTracked(int cls) {
     return cls == vr::TrackedDeviceClass_HMD || cls == vr::TrackedDeviceClass_Controller || cls == vr::TrackedDeviceClass_GenericTracker;
 }
 
-const char* IconFor(int cls) {
-    return cls == vr::TrackedDeviceClass_HMD ? "icons/hmd.svg" : cls == vr::TrackedDeviceClass_Controller ? "icons/controller.svg" : "icons/tracker.svg";
+// The UiText key of where a device is worn: hands from SteamVR, trackers from the body model's
+// assignment or SteamVR's Manage Trackers. Null when nobody has said.
+const char* PartKey(const DeviceInfo& d, const FilterDeviceInfo* f) {
+    if (d.deviceClass == vr::TrackedDeviceClass_HMD) return "partHmd";
+    if (d.role == vr::TrackedControllerRole_LeftHand) return "partLeftHand";
+    if (d.role == vr::TrackedControllerRole_RightHand) return "partRightHand";
+    if (f)
+        for (const PartDef& p : kParts)
+            if (p.part[0] && f->part == p.part) return p.text;
+    static const std::map<std::string, const char*> roles = {
+        {"waist", "partWaist"}, {"left_foot", "partLeftFoot"}, {"right_foot", "partRightFoot"}, {"chest", "partChest"},
+        {"left_knee", "partLeftKnee"}, {"right_knee", "partRightKnee"}, {"left_elbow", "partLeftElbow"}, {"right_elbow", "partRightElbow"},
+        {"left_shoulder", "partLeftShoulder"}, {"right_shoulder", "partRightShoulder"}};
+    const auto r = roles.find(d.steamVrRole);
+    return r != roles.end() ? r->second : nullptr;
+}
+
+std::string Tail(const std::string& serial) {
+    const size_t dash = serial.find('-');
+    return dash == std::string::npos ? serial : serial.substr(dash + 1);
 }
 
 // HMD first, then controllers (left before right), then trackers, each by device index.
@@ -187,8 +230,7 @@ void UiApp::BindModel() {
     if (auto s = c.RegisterStruct<Lane>()) {
         s.RegisterMember("index", &Lane::index);
         s.RegisterMember("name", &Lane::name);
-        s.RegisterMember("serial", &Lane::serial);
-        s.RegisterMember("icon", &Lane::icon);
+        s.RegisterMember("detail", &Lane::detail);
         s.RegisterMember("state", &Lane::state);
         s.RegisterMember("stateClass", &Lane::stateClass);
         s.RegisterMember("drift", &Lane::drift);
@@ -204,25 +246,21 @@ void UiApp::BindModel() {
     if (auto s = c.RegisterStruct<LogKind>()) {
         s.RegisterMember("id", &LogKind::id);
         s.RegisterMember("label", &LogKind::label);
-        s.RegisterMember("help", &LogKind::help);
         s.RegisterMember("on", &LogKind::on);
     }
     if (auto s = c.RegisterStruct<Device>()) {
         s.RegisterMember("index", &Device::index);
+        s.RegisterMember("name", &Device::name);
         s.RegisterMember("model", &Device::model);
         s.RegisterMember("serial", &Device::serial);
-        s.RegisterMember("icon", &Device::icon);
         s.RegisterMember("batt", &Device::batt);
         s.RegisterMember("battClass", &Device::battClass);
-        s.RegisterMember("battIcon", &Device::battIcon);
         s.RegisterMember("state", &Device::state);
         s.RegisterMember("stateClass", &Device::stateClass);
-        s.RegisterMember("sub", &Device::sub);
         s.RegisterMember("holds", &Device::holds);
-        s.RegisterMember("hasBatt", &Device::hasBatt);
+        s.RegisterMember("charging", &Device::charging);
         s.RegisterMember("on", &Device::on);
         s.RegisterMember("locked", &Device::locked);
-        s.RegisterMember("alt", &Device::alt);
     }
     if (auto s = c.RegisterStruct<Base>()) {
         s.RegisterMember("serial", &Base::serial);
@@ -231,82 +269,84 @@ void UiApp::BindModel() {
         s.RegisterMember("tilt", &Base::tilt);
         s.RegisterMember("state", &Base::state);
         s.RegisterMember("stateClass", &Base::stateClass);
-        s.RegisterMember("alt", &Base::alt);
+    }
+    if (auto s = c.RegisterStruct<Toggle>()) {
+        s.RegisterMember("key", &Toggle::key);
+        s.RegisterMember("label", &Toggle::label);
+        s.RegisterMember("status", &Toggle::status);
+        s.RegisterMember("on", &Toggle::on);
+    }
+    if (auto s = c.RegisterStruct<Option>()) {
+        s.RegisterMember("serial", &Option::serial);
+        s.RegisterMember("label", &Option::label);
+        s.RegisterMember("on", &Option::on);
+    }
+    c.RegisterArray<std::vector<Option>>();
+    if (auto s = c.RegisterStruct<Part>()) {
+        s.RegisterMember("key", &Part::key);
+        s.RegisterMember("label", &Part::label);
+        s.RegisterMember("status", &Part::status);
+        s.RegisterMember("value", &Part::value);
+        s.RegisterMember("options", &Part::options);
     }
     if (auto s = c.RegisterStruct<Param>()) {
         s.RegisterMember("key", &Param::key);
         s.RegisterMember("label", &Param::label);
-        s.RegisterMember("help", &Param::help);
         s.RegisterMember("group", &Param::group);
         s.RegisterMember("display", &Param::display);
-        s.RegisterMember("value", &Param::value);
         s.RegisterMember("slider", &Param::slider);
-        s.RegisterMember("min", &Param::min);
-        s.RegisterMember("max", &Param::max);
-        s.RegisterMember("step", &Param::step);
     }
-    if (auto s = c.RegisterStruct<ThemeCard>()) {
-        s.RegisterMember("index", &ThemeCard::index);
-        s.RegisterMember("name", &ThemeCard::name);
-        s.RegisterMember("bg", &ThemeCard::bg);
-        s.RegisterMember("panel", &ThemeCard::panel);
-        s.RegisterMember("accent", &ThemeCard::accent);
-        s.RegisterMember("text", &ThemeCard::text);
-        s.RegisterMember("ok", &ThemeCard::ok);
-        s.RegisterMember("hold", &ThemeCard::hold);
-        s.RegisterMember("lost", &ThemeCard::lost);
-        s.RegisterMember("edge", &ThemeCard::edge);
-        s.RegisterMember("active", &ThemeCard::active);
-        s.RegisterMember("isDefault", &ThemeCard::isDefault);
+    if (auto s = c.RegisterStruct<ThemeItem>()) {
+        s.RegisterMember("index", &ThemeItem::index);
+        s.RegisterMember("name", &ThemeItem::name);
+        s.RegisterMember("accent", &ThemeItem::accent);
+        s.RegisterMember("active", &ThemeItem::active);
     }
     c.RegisterArray<std::vector<Lane>>();
     c.RegisterArray<std::vector<LogLine>>();
     c.RegisterArray<std::vector<LogKind>>();
     c.RegisterArray<std::vector<Device>>();
     c.RegisterArray<std::vector<Base>>();
+    c.RegisterArray<std::vector<Toggle>>();
+    c.RegisterArray<std::vector<Part>>();
     c.RegisterArray<std::vector<Param>>();
-    c.RegisterArray<std::vector<ThemeCard>>();
+    c.RegisterArray<std::vector<ThemeItem>>();
 
     c.Bind("view", &view_);
     c.Bind("lang", &lang_);
     c.Bind("version", &version_);
-    c.Bind("warning", &warning_);
-    c.Bind("heroLine", &heroLine_);
-    c.Bind("heroWord", &heroWord_);
+    c.Bind("connection", &connection_);
+    c.Bind("connected", &connected_);
+    c.Bind("targetsText", &targetsText_);
+    c.Bind("holdingText", &holdingText_);
     c.Bind("sessionText", &sessionText_);
+    c.Bind("holdingCount", &holdingCount_);
     c.Bind("lanesEmpty", &lanesEmpty_);
+    c.Bind("laneDense", &laneDense_);
     c.Bind("mapMode", &mapMode_);
+    c.Bind("mapPan", &mapPan_);
     c.Bind("toast", &toast_);
     c.Bind("settingsPath", &settingsPath_);
-    c.Bind("recordLabel", &recordLabel_);
-    c.Bind("recordIcon", &recordIcon_);
-    c.Bind("logFilterCount", &logFilterCount_);
-    c.Bind("mapPan", &mapPan_);
-    c.Bind("filterOn", &filterOn_);
     c.Bind("recording", &recording_);
+    c.Bind("recordLabel", &recordLabel_);
+    c.Bind("recordState", &recordState_);
+    c.Bind("recordStateClass", &recordStateClass_);
+    c.Bind("recordPath", &recordPath_);
+    c.Bind("filterOn", &filterOn_);
     c.Bind("logMenu", &logMenu_);
     c.Bind("logFiltered", &logFiltered_);
     c.Bind("allowHmd", &allowHmd_);
-    c.Bind("bodyEnabled", &bodyEnabled_);
-    c.Bind("handEnabled", &handEnabled_);
-    c.Bind("handStatus", &handStatus_);
-    c.Bind("imuEnabled", &imuEnabled_);
-    c.Bind("imuStatus", &imuStatus_);
-    c.Bind("bodyStatus", &bodyStatus_);
-    c.Bind("bodyWaist", &bodyWaist_);
-    c.Bind("bodyHmd", &bodyHmd_);
-    c.Bind("bodyWaistChoices", &bodyWaistChoices_);
-    c.Bind("bodyHmdChoices", &bodyHmdChoices_);
+    c.Bind("picker", &picker_);
     c.Bind("desktopWindow", &desktopWindow_);
     c.Bind("modelOnMap", &modelOnMap_);
     c.Bind("modelInVr", &modelInVr_);
-    c.Bind("deviceCount", &deviceCount_);
-    c.Bind("holdingCount", &holdingCount_);
     c.Bind("lanes", &lanes_);
     c.Bind("log", &log_);
     c.Bind("logKinds", &logKinds_);
     c.Bind("devices", &devices_);
     c.Bind("bases", &bases_);
+    c.Bind("toggles", &toggles_);
+    c.Bind("parts", &parts_);
     c.Bind("params", &params_);
     c.Bind("themes", &themes_);
 
@@ -315,17 +355,14 @@ void UiApp::BindModel() {
     c.BindEventCallback("setView", [this, arg](Rml::DataModelHandle, Rml::Event&, Args a) { SetView(arg(a, 0).Get<Rml::String>()); });
     c.BindEventCallback("toggleFilter", [this](Rml::DataModelHandle, Rml::Event&, Args) {
         const bool on = !filterOn_;
-        filterWanted_ = on;
-        filterWantedAt_ = Clock::now();
         Set(filterOn_, on, "filterOn");
-        act_.driver(on ? "filter on" : "filter off");
-        SaveDriverSetting("filterEnabled", on ? "true" : "false");
+        SetDriverBool("filterEnabled", on);
         Toast(T(on ? "toastFilterOn" : "toastFilterOff"));
     });
     c.BindEventCallback("toggleDevice", [this, arg](Rml::DataModelHandle, Rml::Event&, Args a) { OnToggleDevice(arg(a, 0).Get<int>()); });
     c.BindEventCallback("resetCamera", [this](Rml::DataModelHandle, Rml::Event&, Args) {
         UiScene& sc = Scene();
-        sc.camYaw = 0.7f, sc.camPitch = 0.55f, sc.camDistance = 6.0f;
+        sc.camYaw = 0.7f, sc.camPitch = 0.4f, sc.camDistance = 4.5f;
         sc.camTarget = Vec3{0, 1, 0};
         sc.cameraChanged = true;
     });
@@ -348,49 +385,29 @@ void UiApp::BindModel() {
     });
     c.BindEventCallback("toggleAllowHmd", [this](Rml::DataModelHandle, Rml::Event&, Args) {
         const bool on = !allowHmd_;
-        allowHmdWanted_ = on;
-        allowHmdWantedAt_ = Clock::now();
         Set(allowHmd_, on, "allowHmd");
-        act_.driver(std::string("set filterHmd ") + (on ? "true" : "false"));
-        SaveDriverSetting("filterHmd", on ? "true" : "false");
+        SetDriverBool("filterHmd", on);
         if (!on) { // the HMD switch goes back to off and stays locked
             for (const DeviceInfo& d : latestDevices_)
                 if (d.deviceClass == vr::TrackedDeviceClass_HMD) Remove(include_, Upper(d.serial));
             SendDeviceLists();
         }
     });
-    c.BindEventCallback("toggleBody", [this](Rml::DataModelHandle, Rml::Event&, Args) {
-        const bool on = !bodyEnabled_;
-        bodyWanted_ = on; bodyWantedAt_ = Clock::now();
-        Set(bodyEnabled_,on,"bodyEnabled");
-        act_.driver(std::string("set bodyEnabled ") + (on ? "true" : "false"));
-        SaveDriverSetting("bodyEnabled",on ? "true" : "false");
+    c.BindEventCallback("toggleDriver", [this, arg](Rml::DataModelHandle, Rml::Event&, Args a) {
+        const std::string key = arg(a, 0).Get<Rml::String>();
+        for (Toggle& t : toggles_) {
+            if (t.key != key) continue;
+            SetDriverBool(key, !t.on);
+            Toast(Fmt(settings_.lang, t.on ? "toastOff" : "toastOn", t.label));
+        }
     });
-    c.BindEventCallback("setBodyDevice", [this,arg](Rml::DataModelHandle, Rml::Event&, Args a) {
-        const bool head = arg(a,0).Get<Rml::String>() == "head";
-        const int index = arg(a,1).Get<int>();
-        std::string serial;
-        for (const DeviceInfo& d : latestDevices_)
-            if (int(d.index) == index && d.deviceClass == (head ? vr::TrackedDeviceClass_HMD : vr::TrackedDeviceClass_GenericTracker)) serial = Upper(d.serial);
-        if (index != -1 && serial.empty()) return;
-        const std::string key = head ? "bodyHmdSerial" : "bodyWaistSerial";
-        act_.driver("set " + key + " " + (serial.empty() ? "-" : serial));
-        SaveDriverSetting(key,serial);
+    c.BindEventCallback("openPicker", [this, arg](Rml::DataModelHandle, Rml::Event&, Args a) {
+        const Rml::String key = arg(a, 0).Get<Rml::String>();
+        Set(picker_, key == picker_ ? Rml::String() : key, "picker");
     });
-    c.BindEventCallback("toggleImu", [this](Rml::DataModelHandle, Rml::Event&, Args) {
-        const bool on = !imuEnabled_;
-        imuWanted_ = on; imuWantedAt_ = Clock::now();
-        Set(imuEnabled_,on,"imuEnabled");
-        act_.driver(std::string("set imuEnabled ")+(on ? "true" : "false"));
-        SaveDriverSetting("imuEnabled",on ? "true" : "false");
-        Toast(T(on ? "toastImuOn" : "toastImuOff"));
-    });
-    c.BindEventCallback("toggleHand", [this](Rml::DataModelHandle, Rml::Event&, Args) {
-        const bool on = !handEnabled_;
-        handWanted_ = on; handWantedAt_ = Clock::now();
-        Set(handEnabled_,on,"handEnabled");
-        act_.driver(std::string("set handEnabled ")+(on ? "true" : "false"));
-        SaveDriverSetting("handEnabled",on ? "true" : "false");
+    c.BindEventCallback("setBodyDevice", [this, arg](Rml::DataModelHandle, Rml::Event&, Args a) {
+        SetBodyDevice(arg(a, 0).Get<Rml::String>(), arg(a, 1).Get<Rml::String>());
+        Set(picker_, Rml::String(), "picker");
     });
     // The sliders all run 0..1000 (fixed in app.rml): RmlUi fires "change" whenever the value attribute
     // is set, so per-parameter min/max attributes would clamp and re-send values while loading.
@@ -398,13 +415,19 @@ void UiApp::BindModel() {
         const std::string key = arg(a, 0).Get<Rml::String>();
         for (const Param& p : params_) {
             if (p.key != key) continue;
-            float v = p.min + arg(a, 1).Get<float>() / 1000 * (p.max - p.min);
-            v = std::round(v / p.step) * p.step;
-            if (std::fabs(v - p.value) >= p.step / 2) OnSetParam(key, v); // ignore our own attribute updates
+            // Moving the slider from here fires "change" too: that is not the user, and writing it back
+            // would clamp or round a value set elsewhere (steamvr.vrsettings, ots-cli).
+            const float at = arg(a, 1).Get<float>();
+            if (std::fabs(at - std::clamp(p.slider, 0.0f, 1000.0f)) < 1) continue;
+            OnSetParam(key, std::round((p.min + at / 1000 * (p.max - p.min)) / p.step) * p.step);
         }
     });
     c.BindEventCallback("resetParams", [this](Rml::DataModelHandle, Rml::Event&, Args) {
         for (const ParamDef& p : kParams) OnSetParam(p.key, p.def);
+        for (const auto& [key, value] : kHiddenDefaults) {
+            act_.driver(std::string("set ") + key + " " + value);
+            SaveDriverSetting(key, value);
+        }
         Toast(T("toastDefaults"));
     });
     c.BindEventCallback("toggleRecording", [this](Rml::DataModelHandle, Rml::Event&, Args) {
@@ -412,6 +435,7 @@ void UiApp::BindModel() {
         Toast(T(recording_ ? "toastRecStop" : "toastRecStart"));
     });
     c.BindEventCallback("addMarker", [this](Rml::DataModelHandle, Rml::Event&, Args) {
+        if (!recording_) return;
         act_.driver("mark marker from the overlay");
         Toast(T("toastMarker"));
     });
@@ -468,8 +492,8 @@ void UiApp::Toast(const std::string& text, bool log) {
 }
 
 void UiApp::SetView(const std::string& view) {
-    if (view != "main" && view != "devices" && view != "settings") return;
     Set(view_, Rml::String(view), "view");
+    Set(picker_, Rml::String(), "picker");
     SetLogMenu(false);
 }
 
@@ -499,6 +523,30 @@ void UiApp::SaveDriverSetting(const std::string& key, const std::string& value) 
     pendingSave_[key] = {value, Clock::now() + std::chrono::milliseconds(800)};
 }
 
+void UiApp::SetDriverBool(const std::string& key, bool on) {
+    wanted_[key] = {on, Clock::now() + std::chrono::seconds(2)};
+    if (key == "filterEnabled") act_.driver(on ? "filter on" : "filter off");
+    else act_.driver("set " + key + (on ? " true" : " false"));
+    SaveDriverSetting(key, on ? "true" : "false");
+}
+
+// What the user just chose, until the driver has had time to report it; then the driver's value.
+bool UiApp::DriverBool(const std::string& key, bool reported) const {
+    const auto w = wanted_.find(key);
+    return w != wanted_.end() ? w->second.first : reported;
+}
+
+void UiApp::SetBodyDevice(const std::string& key, const std::string& serial) {
+    auto set = [&](const std::string& k, const std::string& v) {
+        act_.driver("set " + k + " " + (v.empty() ? "-" : v));
+        SaveDriverSetting(k, v);
+    };
+    for (const PartDef& p : kParts) // one tracker is worn in one place
+        if (!serial.empty() && key != p.key && latestFilter_.*p.serial == serial) set(p.key, "");
+    for (const PartDef& p : kParts)
+        if (key == p.key) set(key, serial);
+}
+
 void UiApp::SendDeviceLists() {
     if (!listsLoaded_) return; // saving now would replace the user's lists with empty ones
     act_.driver("set filterIncludeSerials " + (include_.empty() ? std::string("-") : JoinCsv(include_)));
@@ -522,14 +570,16 @@ void UiApp::OnToggleDevice(int index) {
     const std::string serial = Upper(dev->serial);
     if (on) {
         Remove(exclude_, serial);
-        if (hmd) Add(include_, serial);
+        // An HMD, or a kind of device switched off as a whole, is only corrected when it is listed.
+        const bool byClass = dev->deviceClass == vr::TrackedDeviceClass_Controller ? latestFilter_.controllers : latestFilter_.trackers;
+        if (hmd || !byClass) Add(include_, serial);
     } else {
         Remove(include_, serial);
         Add(exclude_, serial);
     }
     deviceOverride_[serial] = {on, Clock::now() + std::chrono::seconds(2)};
     SendDeviceLists();
-    Toast(Fmt(settings_.lang, on ? "toastDeviceOn" : "toastDeviceOff", dev->model + " (" + dev->serial + ")"));
+    Toast(Fmt(settings_.lang, on ? "toastDeviceOn" : "toastDeviceOff", NameOf(*dev)));
 }
 
 void UiApp::OnSetParam(const std::string& key, float value) {
@@ -549,14 +599,20 @@ void UiApp::OnSetParam(const std::string& key, float value) {
 
 void UiApp::Update(const StateData& s) {
     latestDevices_ = s.devices;
+    latestFilter_ = s.filter;
+    names_.clear();
+    for (const DeviceInfo& d : s.devices) {
+        const auto f = s.filterDevices.find(d.index);
+        const char* part = PartKey(d, f != s.filterDevices.end() ? &f->second : nullptr);
+        if (part) names_[Upper(d.serial)] = T(part);
+    }
     const auto now = Clock::now();
     if (reload_) {
         reload_ = false;
         LoadDocument();
     }
     if (!toast_.empty() && now > toastUntil_) Set(toast_, Rml::String(), "toast");
-    if (!filterWanted_ || now - filterWantedAt_ > std::chrono::seconds(2)) filterWanted_.reset();
-    if (!allowHmdWanted_ || now - allowHmdWantedAt_ > std::chrono::seconds(2)) allowHmdWanted_.reset();
+    for (auto it = wanted_.begin(); it != wanted_.end();) it = now > it->second.second ? wanted_.erase(it) : std::next(it);
     for (auto it = deviceOverride_.begin(); it != deviceOverride_.end();)
         it = now > it->second.second ? deviceOverride_.erase(it) : std::next(it);
     // Our include/exclude lists follow the driver unless we changed them a moment ago.
@@ -566,22 +622,24 @@ void UiApp::Update(const StateData& s) {
         listsLoaded_ = true;
     }
 
-    const std::string warning = !s.vrConnected ? T("warnNoVr") : !s.driverConnected ? T("warnNoDriver") : "";
-    Set(warning_, Rml::String(warning), "warning");
+    Set(connected_, s.vrConnected && s.driverConnected, "connected");
+    Set(connection_, Rml::String(T(!s.vrConnected ? "warnNoVr" : !s.driverConnected ? "warnNoDriver" : "driverOk")), "connection");
     Set(recording_, s.recording, "recording");
-    Set(filterOn_, filterWanted_ ? *filterWanted_ : (s.filter.valid && s.filter.enabled), "filterOn");
-    Set(allowHmd_, allowHmdWanted_ ? *allowHmdWanted_ : s.filter.hmd, "allowHmd");
-    Set(heroWord_, Rml::String(T(filterOn_ ? "on" : "off")), "heroWord");
+    Set(filterOn_, DriverBool("filterEnabled", s.filter.valid && s.filter.enabled), "filterOn");
+    Set(allowHmd_, DriverBool("filterHmd", s.filter.hmd), "allowHmd");
     const char* mode = settings_.mapMode == MapMode::Top ? "top" : settings_.mapMode == MapMode::Side ? "side" : "3d";
     Set(mapMode_, Rml::String(mode), "mapMode");
     Set(desktopWindow_, settings_.desktopWindow, "desktopWindow");
     Set(modelOnMap_, settings_.modelOnMap, "modelOnMap");
     Set(modelInVr_, settings_.modelInVr, "modelInVr");
 
-    BuildMain(s);
-    if (view_ == "devices") BuildDevices(s);
-    if (view_ == "settings") BuildSettings(s);
-    BuildScene(s);
+    BuildLanes(s);
+    if (view_ == "main") BuildLog(s), BuildScene(s);
+    else if (view_ == "devices") BuildDevices(s);
+    else if (view_ == "body") BuildBody(s);
+    else if (view_ == "recovery") BuildParams(s);
+    else if (view_ == "display") BuildThemes();
+    else if (view_ == "recording") BuildRecording(s);
 
     UiScene& sc = Scene();
     if (sc.cameraChanged) {
@@ -613,13 +671,23 @@ void UiApp::SaveDue(bool all) {
     }
 }
 
-void UiApp::BuildMain(const StateData& s) {
+// "Waist" when we know where it is worn, else the model name.
+std::string UiApp::NameOf(const DeviceInfo& d) const {
+    const auto n = names_.find(Upper(d.serial));
+    return n != names_.end() ? n->second : d.model.empty() ? d.serial : d.model;
+}
+
+void UiApp::BuildLanes(const StateData& s) {
     const auto devs = TrackedDevices(s);
     const std::string& lang = settings_.lang;
     int targeted = 0, holding = 0, holds = 0;
+    // Read by people: five changes a second are plenty, and each one lays the page out again.
+    const auto now = Clock::now();
+    const bool newDrift = now - driftAt_ >= std::chrono::milliseconds(200);
+    if (newDrift) driftAt_ = now;
     std::vector<Lane> lanes;
-    for (size_t i = 0; i < devs.size(); ++i) {
-        const DeviceInfo& d = *devs[i];
+    for (const DeviceInfo* dp : devs) {
+        const DeviceInfo& d = *dp;
         const std::string serial = Upper(d.serial);
         auto fit = s.filterDevices.find(d.index);
         const FilterDeviceInfo* fd = fit != s.filterDevices.end() ? &fit->second : nullptr;
@@ -635,87 +703,106 @@ void UiApp::BuildMain(const StateData& s) {
 
         Lane l;
         l.index = int(d.index);
-        l.name = d.model.empty() ? d.serial : d.model;
-        l.serial = d.serial;
-        l.icon = IconFor(d.deviceClass);
+        l.name = NameOf(d);
+        l.detail = l.name == d.model || devs.size() > kTallRows ? d.serial : d.model + "  " + d.serial;
         l.on = on;
         l.locked = (hmd && !allowHmd_) || (!hmd && fd && !fd->lighthouse);
         l.state = on || st == 'L' ? T(StateKey(st)) : T("notTarget");
         l.stateClass = on || st == 'L' ? StateClass(st) : "s-dim";
         l.tone = st == 'T' ? "" : st == 'L' ? "lost" : "busy";
-        auto tr = s.trace.find(d.serial);
-        if (tr != s.trace.end() && !tr->second.empty()) {
+        l.drift = "-";
+        if (const auto tr = s.trace->find(d.serial); corrected && tr != s.trace->end() && !tr->second.empty()) {
             const TraceSample& last = tr->second.back();
             const float dx = last.raw.x - last.out.x, dy = last.raw.y - last.out.y, dz = last.raw.z - last.out.z;
-            const float gap = std::sqrt(dx * dx + dy * dy + dz * dz) * 100;
-            if (last.rawValid && gap > 0.5f) l.drift = Fmt(lang, "drift", Num(gap, 1));
+            if (last.rawValid) l.drift = Num(std::sqrt(dx * dx + dy * dy + dz * dz) * 100, 1);
+            for (const Lane& old : lanes_)
+                if (!newDrift && old.index == l.index && old.drift != "-") l.drift = old.drift;
         }
         lanes.push_back(std::move(l));
     }
+    Set(laneDense_, lanes.size() > kTallRows, "laneDense");
     Set(lanes_, lanes, "lanes");
-    Set(deviceCount_, int(devs.size()), "deviceCount");
     Set(holdingCount_, holding, "holdingCount");
-    Set(heroLine_, Rml::String(filterOn_ ? Fmt(lang, "targetsLine", std::to_string(targeted), std::to_string(devs.size())) : T("heroOff")),
-        "heroLine");
-    Set(sessionText_, Rml::String(Fmt(lang, "session", std::to_string(holds))), "sessionText");
+    Set(targetsText_, Rml::String(Fmt(lang, "statTargets", std::to_string(targeted), std::to_string(devs.size()))), "targetsText");
+    Set(holdingText_, Rml::String(Fmt(lang, "statHolding", std::to_string(holding))), "holdingText");
+    Set(sessionText_, Rml::String(Fmt(lang, "statSession", std::to_string(holds))), "sessionText");
     Set(lanesEmpty_, Rml::String(T(s.driverConnected && !s.traceSupported ? "lanesNoTrace" : "lanesEmpty")), "lanesEmpty");
+}
 
-    // Log, newest first.
+// A log line for people: the device by the name used on screen, and correction changes in words.
+std::string UiApp::LogText(const LogEntry& e) const {
+    const size_t space = e.text.find(' ');
+    const auto name = space == std::string::npos ? names_.end() : names_.find(Upper(e.text.substr(0, space)));
+    std::string head, body = e.text;
+    if (name != names_.end()) head = name->second + " " + Tail(e.text.substr(0, space)) + "  ", body = e.text.substr(space + 1);
+    if (e.kind != "filter") return head + body;
+    const size_t arrow = body.find(" -> ");
+    const size_t end = arrow == std::string::npos ? arrow : body.find(' ', arrow + 4);
+    if (arrow == std::string::npos) return head + body;
+    static const std::map<std::string, const char*> to = {
+        {"SUSPECT", "logSuspect"}, {"HOLD", "logHold"}, {"PROBATION", "logVerify"}, {"BLEND", "logReturn"}, {"TRACKING", "logTracking"}};
+    static const std::map<std::string, const char*> why = {
+        {"(result not OK)", "whyResult"}, {"(pose invalid)", "whyResult"}, {"(pose stream stopped)", "whyStopped"},
+        {"(jumped away from the body)", "whyBody"}, {"(outside the body's reach)", "whyBody"}, {"(lost during probation)", "whyAgain"}, {"(lost during blend)", "whyAgain"},
+        {"(tracking resumed)", ""}, {"(probation passed)", ""}, {"(short probation passed)", ""}, {"(blend done)", ""}};
+    const auto t = to.find(body.substr(arrow + 4, end == std::string::npos ? end : end - arrow - 4));
+    if (t == to.end()) return head + body;
+    std::string reason = end == std::string::npos ? "" : body.substr(end + 1);
+    if (const auto w = why.find(reason); w != why.end()) reason = w->second[0] ? T(w->second) : std::string();
+    if (head.empty() && space != std::string::npos) head = e.text.substr(0, space) + "  ";
+    return head + T(t->second) + (reason.empty() ? "" : " " + reason);
+}
+
+void UiApp::BuildLog(const StateData& s) {
     const std::map<std::string, bool> show = {{"driver", settings_.logDriver}, {"ots", settings_.logOts}, {"filter", settings_.logFilter},
                                               {"ui", settings_.logUi}};
-    std::vector<LogLine> log;
-    for (auto it = s.log.rbegin(); it != s.log.rend() && int(log.size()) < kLogLines; ++it) {
+    // Rebuilt only when there is something new: it is by far the largest part of the page.
+    std::string key = settings_.lang;
+    for (const auto& [id, on] : show) key += on ? '1' : '0';
+    for (const auto& [serial, name] : names_) key += serial + name;
+    if (s.log == logShown_ && key == logKey_) return;
+    logShown_ = s.log;
+    logKey_ = key;
+
+    std::vector<LogLine> log; // newest first
+    for (auto it = s.log->rbegin(); it != s.log->rend() && int(log.size()) < kLogLines; ++it) {
         auto sh = show.find(it->kind);
-        if (sh == show.end() || !sh->second) continue;
+        if (sh == show.end() || !sh->second || it->text.rfind("{", 0) == 0) continue; // {: model details for recordings
         const time_t secs = time_t(it->unixMs / 1000);
         tm local{};
         localtime_s(&local, &secs);
         char hms[16];
         std::strftime(hms, sizeof(hms), "%H:%M:%S", &local);
-        log.push_back({hms, it->text, "k-" + it->kind});
+        log.push_back({hms, LogText(*it), "k-" + it->kind});
     }
     Set(log_, log, "log");
     std::vector<LogKind> kinds;
-    int onCount = 0;
-    for (auto [id, key] : {std::pair{"driver", "logDriver"}, {"ots", "logOts"}, {"filter", "logFilter"}, {"ui", "logUi"}}) {
-        const bool on = show.at(id);
-        onCount += on;
-        kinds.push_back({id, T(key), T((std::string(key) + "Help").c_str()), on});
+    bool all = true;
+    for (auto [id, text] : {std::pair{"driver", "logDriver"}, {"ots", "logOts"}, {"filter", "logFilter"}, {"ui", "logUi"}}) {
+        all = all && show.at(id);
+        kinds.push_back({id, T(text), show.at(id)});
     }
     Set(logKinds_, kinds, "logKinds");
-    Set(logFiltered_, onCount < 4, "logFiltered");
-    Set(logFilterCount_, Rml::String(std::to_string(onCount) + " / 4"), "logFilterCount");
+    Set(logFiltered_, !all, "logFiltered");
 }
 
 void UiApp::BuildDevices(const StateData& s) {
-    const std::string& lang = settings_.lang;
     std::vector<Device> devices;
     for (const DeviceInfo* dp : TrackedDevices(s)) {
         const DeviceInfo& d = *dp;
-        const Lane* lane = nullptr;
-        for (const Lane& l : lanes_)
-            if (l.index == int(d.index)) lane = &l;
-        auto fit = s.filterDevices.find(d.index);
+        const auto fit = s.filterDevices.find(d.index);
         Device v;
         v.index = int(d.index);
-        v.model = d.model.empty() ? d.serial : d.model;
+        v.name = NameOf(d);
+        v.model = v.name == d.model ? "" : d.model;
         v.serial = d.serial;
-        v.icon = IconFor(d.deviceClass);
-        v.on = lane && lane->on;
-        v.locked = lane && lane->locked;
-        v.hasBatt = d.hasBattery;
-        v.batt = d.hasBattery ? std::to_string(int(std::lround(d.battery * 100))) + "%" : "—";
-        // Charging: a battery with a bolt, in the "fine" colour whatever the level.
+        v.charging = d.hasBattery && d.charging;
+        v.batt = d.hasBattery ? std::to_string(int(std::lround(d.battery * 100))) + "%" : "-";
         v.battClass = !d.hasBattery ? "s-dim" : d.charging ? "s-ok" : d.battery < 0.2f ? "s-lost" : d.battery < 0.4f ? "s-hold" : "";
-        v.battIcon = d.charging ? "icons/battery-charging.svg" : "icons/battery.svg";
-        v.state = lane ? lane->state : "";
-        v.stateClass = lane ? lane->stateClass : "";
-        if (fit != s.filterDevices.end() && (fit->second.state == "HOLD") && v.on) v.sub = Fmt(lang, "lostFor", Num(fit->second.stateSeconds, 1));
-        else if (v.locked) v.sub = T(d.deviceClass == vr::TrackedDeviceClass_HMD ? "hmdLocked" : "notLighthouse");
-        else if (!v.on) v.sub = T("notTarget");
-        if (v.sub == v.state) v.sub.clear();
-        v.holds = fit != s.filterDevices.end() && fit->second.mode == "filtered" ? std::to_string(fit->second.holds) : "—";
-        v.alt = devices.size() % 2 == 1;
+        for (const Lane& l : lanes_)
+            if (l.index == int(d.index)) v.on = l.on, v.locked = l.locked, v.state = l.state, v.stateClass = l.stateClass;
+        if (d.deviceClass != vr::TrackedDeviceClass_HMD && v.locked) v.state = T("notLighthouse");
+        v.holds = fit != s.filterDevices.end() && fit->second.mode == "filtered" ? std::to_string(fit->second.holds) : "-";
         devices.push_back(std::move(v));
     }
     Set(devices_, devices, "devices");
@@ -725,107 +812,110 @@ void UiApp::BuildDevices(const StateData& s) {
         if (d.deviceClass != vr::TrackedDeviceClass_TrackingReference) continue;
         Base b;
         b.serial = d.serial;
-        b.ch = d.modeLabel.empty() ? "" : "ch" + d.modeLabel;
-        b.height = Num(d.position.y, 2) + "m";
+        b.ch = d.modeLabel;
+        b.height = Num(d.position.y, 2) + " m";
         b.tilt = std::to_string(int(std::lround(-std::asin(std::clamp(d.forward.y, -1.0f, 1.0f)) * 180 / 3.14159265))) + "°";
         b.state = T(d.poseValid ? "bsSeen" : "bsUnseen");
         b.stateClass = d.poseValid ? "s-ok" : "s-dim";
-        b.alt = bases.size() % 2 == 1;
         bases.push_back(std::move(b));
     }
     Set(bases_, bases, "bases");
 }
 
-void UiApp::BuildSettings(const StateData& s) {
+void UiApp::BuildBody(const StateData& s) {
     const std::string& lang = settings_.lang;
-    if (bodyWanted_ && Clock::now()-bodyWantedAt_ > std::chrono::seconds(2)) bodyWanted_.reset();
-    Set(bodyEnabled_,bodyWanted_.value_or(s.filter.bodyEnabled),"bodyEnabled");
-    if (imuWanted_ && Clock::now()-imuWantedAt_ > std::chrono::seconds(2)) imuWanted_.reset();
-    Set(imuEnabled_,imuWanted_.value_or(s.filter.imuEnabled),"imuEnabled");
-    {
-        int ready = 0, aligning = 0, failed = 0, active = 0, error = -1;
-        for (const auto& [index,f] : s.filterDevices) {
-            (void)index;
-            if (f.mode != "filtered") continue;
-            if (f.imuAligned) ++ready;
-            else if (f.imuOpen) ++aligning;
-            else if (f.imuError > 0) ++failed, error = f.imuError;
-            active += f.imuActive;
-        }
-        std::string text = !imuEnabled_ ? T("imuOff") : Fmt(lang, "imuReady", std::to_string(ready));
-        if (imuEnabled_ && aligning) text += " " + Fmt(lang, "imuLearning", std::to_string(aligning));
-        if (imuEnabled_ && failed) text += " " + Fmt(lang, "imuFailed", std::to_string(failed), std::to_string(error));
-        if (imuEnabled_ && active) text += " " + Fmt(lang, "imuActiveNow", std::to_string(active));
-        Set(imuStatus_,Rml::String(text),"imuStatus");
-    }
-    if (handWanted_ && Clock::now()-handWantedAt_ > std::chrono::seconds(2)) handWanted_.reset();
-    Set(handEnabled_,handWanted_.value_or(s.filter.handEnabled),"handEnabled");
-    int handsReady = 0, handsActive = 0, handsAssigned = 0;
-    for (const auto& [index,f] : s.filterDevices) {
-        (void)index;
-        if (f.handSide == 0) continue;
-        ++handsAssigned;
-        handsReady += f.handReady; handsActive += f.handActive;
-    }
     // The reference HMD: the chosen one, or the driver's automatic pick when there is only one HMD.
-    const std::string refHmd = !s.filter.bodyHmdSerial.empty() ? s.filter.bodyHmdSerial : s.filter.bodyHmdAuto;
-    const std::string handStatus = !handEnabled_ ? T("handOff") : refHmd.empty() ? T("handHeadNeeded") :
-        handsAssigned == 0 ? T("handRolesNeeded") : handsActive > 0 ? T("handEstimating") : handsReady > 0 ? T("handReady") : T("handWaiting");
-    Set(handStatus_,Rml::String(handStatus),"handStatus");
-    Set(bodyWaist_,Rml::String(s.filter.bodyWaistSerial.empty() ? T("bodyUnset") : s.filter.bodyWaistSerial),"bodyWaist");
-    Set(bodyHmd_,Rml::String(!s.filter.bodyHmdSerial.empty() ? s.filter.bodyHmdSerial :
-                             !s.filter.bodyHmdAuto.empty() ? Fmt(lang,"bodyHmdAutoLabel",s.filter.bodyHmdAuto) : T("bodyUnset")),"bodyHmd");
-    std::vector<Device> waists, heads;
-    std::string bodyStatus = T("bodyLearning");
-    for (const auto& d : s.devices) {
-        if (d.deviceClass != vr::TrackedDeviceClass_GenericTracker && d.deviceClass != vr::TrackedDeviceClass_HMD) continue;
-        const bool head = d.deviceClass == vr::TrackedDeviceClass_HMD;
-        Device choice; choice.index = int(d.index); choice.model = d.model; choice.serial = d.serial;
-        choice.on = Upper(d.serial) == (head ? s.filter.bodyHmdSerial : s.filter.bodyWaistSerial);
-        (head ? heads : waists).push_back(choice);
-        if (!head && choice.on) {
-            const auto f = s.filterDevices.find(d.index);
-            if (f != s.filterDevices.end() && f->second.bodyReady)
-                bodyStatus = T(f->second.bodyActive ? "bodyEstimating" : "bodyReady") + " (" + Num(f->second.torsoLengthCm,1) + " cm)";
-        }
+    const bool haveHead = !s.filter.bodyHmdSerial.empty() || !s.filter.bodyHmdAuto.empty();
+    const bool bodyOn = DriverBool("bodyEnabled", s.filter.bodyEnabled);
+    int hands = 0, handsReady = 0, handsActive = 0, outliers = 0, imuReady = 0, imuLearning = 0, imuFailed = 0;
+    std::map<std::string, const FilterDeviceInfo*> worn; // by part
+    for (const auto& [index, f] : s.filterDevices) {
+        if (f.mode != "filtered") continue;
+        hands += f.handSide != 0, handsReady += f.handReady, handsActive += f.handActive;
+        outliers += f.outliers;
+        imuReady += f.imuAligned, imuLearning += f.imuOpen && !f.imuAligned, imuFailed += !f.imuOpen && f.imuError > 0;
+        if (!f.part.empty()) worn[f.part] = &f;
     }
-    if (!bodyEnabled_) bodyStatus = T("bodyOff");
-    else if (s.filter.bodyWaistSerial.empty() || refHmd.empty()) bodyStatus = T("bodyMappingNeeded");
-    Set(bodyStatus_,Rml::String(bodyStatus),"bodyStatus");
-    Set(bodyWaistChoices_,waists,"bodyWaistChoices"); Set(bodyHmdChoices_,heads,"bodyHmdChoices");
-    const bool editing = Clock::now() - paramEditAt_ < std::chrono::milliseconds(1500);
-    if (!editing && s.filter.valid) paramEdit_.clear();
+    std::vector<Toggle> toggles;
+    for (const ToggleDef& def : kToggles) {
+        Toggle t;
+        t.key = def.key;
+        t.label = T(def.text);
+        t.on = DriverBool(def.key, s.filter.*def.value);
+        if (t.on) {
+            if (t.key == "imuEnabled")
+                t.status = imuFailed ? Fmt(lang, "imuFailed", std::to_string(imuFailed)) : imuLearning ? Fmt(lang, "imuLearning", std::to_string(imuLearning))
+                                                                                         : Fmt(lang, "readyCount", std::to_string(imuReady));
+            else if (!haveHead) t.status = T("headNeeded");
+            else if (t.key == "handEnabled")
+                t.status = !hands ? T("handRolesNeeded") : handsActive ? T("estimating") : handsReady ? Fmt(lang, "readyCount", std::to_string(handsReady)) : T("learning");
+            else if (t.key == "outlierEnabled") t.status = Fmt(lang, "outlierCount", std::to_string(outliers));
+            else if (worn.empty() || (worn.size() == 1 && worn.count("hand"))) t.status = T("partsNeeded");
+        }
+        toggles.push_back(std::move(t));
+    }
+    Set(toggles_, toggles, "toggles");
+
+    std::vector<Part> parts;
+    for (const PartDef& def : kParts) {
+        const bool head = def.part[0] == 0;
+        const std::string& chosen = s.filter.*def.serial;
+        Part p;
+        p.key = def.key;
+        p.label = T(head ? "refHmd" : def.text);
+        std::string automatic = head ? s.filter.bodyHmdAuto : std::string();
+        if (const auto w = worn.find(def.part); !head && w != worn.end()) {
+            const FilterDeviceInfo& f = *w->second;
+            const bool waist = p.key == "bodyWaistSerial", ready = waist ? f.bodyReady : f.legReady;
+            if (chosen.empty()) automatic = Upper(f.serial);
+            if (bodyOn && haveHead)
+                p.status = (waist ? f.bodyActive : f.legActive) ? T("estimating") : ready ? Fmt(lang, "learned", Num(waist ? f.torsoLengthCm : f.legLengthCm, 0)) : T("learning");
+        }
+        p.options.push_back({"", T("automatic"), chosen.empty()});
+        int candidates = 0;
+        for (const DeviceInfo& d : s.devices) {
+            if (d.deviceClass != (head ? vr::TrackedDeviceClass_HMD : vr::TrackedDeviceClass_GenericTracker) || d.serial.empty()) continue;
+            ++candidates;
+            p.options.push_back({Upper(d.serial), d.model + "  " + d.serial, Upper(d.serial) == chosen});
+        }
+        p.value = !chosen.empty() ? chosen : !automatic.empty() ? Fmt(lang, "automaticIs", Tail(automatic)) : T("unset");
+        if (head && candidates < 2 && chosen.empty()) continue; // nothing to choose
+        parts.push_back(std::move(p));
+    }
+    Set(parts_, parts, "parts");
+}
+
+void UiApp::BuildParams(const StateData& s) {
+    if (Clock::now() - paramEditAt_ >= std::chrono::milliseconds(1500) && s.filter.valid) paramEdit_.clear();
     std::vector<Param> params;
     for (const ParamDef& d : kParams) {
-        if (std::string(d.key).rfind("hand",0) == 0 && !handEnabled_) continue;
         Param p;
         p.key = d.key;
         p.label = T(d.text);
-        p.help = T((std::string(d.text) + "Help").c_str());
         p.group = d.group ? T(d.group) : "";
         p.min = d.min, p.max = d.max, p.step = d.step;
         auto e = paramEdit_.find(d.key);
-        p.value = e != paramEdit_.end() ? e->second : s.filter.valid ? ConfigValue(s.filter, d.key) : d.def;
-        p.slider = std::round((p.value - d.min) / (d.max - d.min) * 1000);
+        const float value = e != paramEdit_.end() ? e->second : s.filter.valid ? ConfigValue(s.filter, d.key) : d.def;
+        p.slider = std::round((value - d.min) / (d.max - d.min) * 1000);
         const std::string unit = d.unit;
-        p.display = unit == "ms" ? Fmt(lang, "sec", Num(p.value / 1000, 2)) : unit == "%" ? Num(p.value, 0) + " %" : Num(p.value, 1) + " cm";
+        p.display = unit == "ms" ? Fmt(settings_.lang, "sec", Num(value / 1000, 2)) : unit == "%" ? Num(value, 0) + " %" : Num(value, 1) + " cm";
         params.push_back(std::move(p));
     }
     Set(params_, params, "params");
-    Set(recordLabel_, Rml::String(T(recording_ ? "recordStop" : "recordStart")), "recordLabel");
-    Set(recordIcon_, Rml::String(recording_ ? "icons/square.svg" : "icons/circle-dot.svg"), "recordIcon");
+}
 
-    std::vector<ThemeCard> themes;
+void UiApp::BuildRecording(const StateData& s) {
+    Set(recordLabel_, Rml::String(T(recording_ ? "recordStop" : "recordStart")), "recordLabel");
+    Set(recordState_, Rml::String(T(s.recordingFailed ? "recordFailed" : recording_ ? "recordOn" : "recordOff")), "recordState");
+    Set(recordStateClass_, Rml::String(s.recordingFailed ? "s-lost" : recording_ ? "s-hold" : "s-dim"), "recordStateClass");
+    Set(recordPath_, Rml::String(s.recordingPath), "recordPath");
+}
+
+void UiApp::BuildThemes() {
+    std::vector<ThemeItem> themes;
     for (int i = 0; i < ThemeCount(); ++i) {
         const Theme& t = GetTheme(i);
-        ThemeCard c;
-        c.index = i;
-        c.name = lang == "ja" ? t.nameJa : t.nameEn;
-        c.bg = Css(t.background), c.panel = Css(t.panel), c.accent = Css(t.accent), c.text = Css(t.text);
-        c.ok = Css(t.ok), c.hold = Css(t.hold), c.lost = Css(t.lost), c.edge = Css(Mix(t.background, t.text, 0.12f));
-        c.active = i == settings_.theme;
-        c.isDefault = i == 0;
-        themes.push_back(std::move(c));
+        themes.push_back({i, settings_.lang == "ja" ? t.nameJa : t.nameEn, Css(t.accent), i == settings_.theme});
     }
     Set(themes_, themes, "themes");
 }
@@ -834,7 +924,7 @@ void UiApp::BuildSettings(const StateData& s) {
 void UiApp::BuildScene(const StateData& s) {
     UiScene& sc = Scene();
     const Theme& th = GetTheme(settings_.theme);
-    sc.colors = {th.text, Mix(th.text, th.background, 0.42f), Mix(th.panel, th.text, 0.14f), th.accent, AccentText(th),
+    sc.colors = {th.text, Mix(th.text, th.background, 0.34f), Mix(th.panel, th.text, 0.14f), th.accent, AccentText(th),
                  th.ok, th.hold, th.lost, th.beacon, th.background};
     sc.mapMode = settings_.mapMode;
     if (!sc.cameraChanged) {
@@ -846,6 +936,7 @@ void UiApp::BuildScene(const StateData& s) {
     sc.playArea = s.playArea;
 
     const auto devs = TrackedDevices(s);
+    sc.trace = s.trace;
     sc.lanes.assign(devs.size(), {});
     sc.map.clear();
     for (size_t i = 0; i < devs.size(); ++i) {
@@ -853,17 +944,13 @@ void UiApp::BuildScene(const StateData& s) {
         const bool corrected = i < lanes_.size() && lanes_[i].on && filterOn_;
         LaneSeries& lane = sc.lanes[i];
         lane.corrected = corrected;
-        auto tr = s.trace.find(d.serial);
+        auto tr = s.trace->find(d.serial);
         const TraceSample* last = nullptr;
-        if (tr != s.trace.end()) {
-            lane.samples.reserve(tr->second.size());
-            for (const TraceSample& t : tr->second) lane.samples.push_back({t.t, t.raw, t.out, t.rawValid, t.state});
-            if (!tr->second.empty()) last = &tr->second.back();
-        }
+        if (tr != s.trace->end() && !tr->second.empty()) lane.samples = &tr->second, last = &tr->second.back();
         MapItem m;
         m.kind = MapItem::Device;
         m.pos = m.raw = d.position;
-        m.forward = d.forward, m.right = d.right, m.up = d.up;
+        m.forward = d.forward;
         const char st = i < lanes_.size() ? (lanes_[i].tone == "lost" ? 'L' : lanes_[i].tone == "busy" ? 'H' : 'T') : 'T';
         m.state = st;
         if (last && last->rawValid && st == 'H') {
@@ -871,7 +958,7 @@ void UiApp::BuildScene(const StateData& s) {
             m.raw = {d.position.x + off.x, d.position.y + off.y, d.position.z + off.z};
             m.showRaw = std::sqrt(off.x * off.x + off.y * off.y + off.z * off.z) > 0.03f;
         }
-        m.label = d.deviceClass == vr::TrackedDeviceClass_HMD ? "HMD" : d.serial.size() > 4 ? d.serial.substr(d.serial.size() - 4) : d.serial;
+        if (const auto n = names_.find(Upper(d.serial)); n != names_.end()) m.label = n->second;
         sc.map.push_back(std::move(m));
     }
     sc.skeletons.clear();
@@ -882,7 +969,10 @@ void UiApp::BuildScene(const StateData& s) {
             k.joints.push_back(Transform(s.rawToStanding, m.neck)); // driver world -> standing, like the devices
             if (m.haveShoulder) k.joints.push_back(Transform(s.rawToStanding, m.shoulder));
             if (m.haveElbow) k.joints.push_back(Transform(s.rawToStanding, m.elbow));
-            k.joints.push_back(Transform(s.rawToStanding, m.end));
+            Vec3 end = Transform(s.rawToStanding, m.end);
+            for (const DeviceInfo& d : s.devices) // on the device's own dot, which moves every frame
+                if (d.serial == m.serial && d.poseValid) end = d.position;
+            k.joints.push_back(end);
             sc.skeletons.push_back(std::move(k));
         }
     for (const DeviceInfo& d : s.devices) {
@@ -890,8 +980,7 @@ void UiApp::BuildScene(const StateData& s) {
         MapItem m;
         m.kind = MapItem::BaseStation;
         m.pos = m.raw = d.position;
-        m.forward = d.forward, m.right = d.right, m.up = d.up;
-        m.fovH = d.fovH, m.fovV = d.fovV;
+        m.forward = d.forward;
         m.sleeping = !d.poseValid;
         m.label = d.serial.size() > 4 ? d.serial.substr(d.serial.size() - 4) : d.serial;
         sc.map.push_back(std::move(m));

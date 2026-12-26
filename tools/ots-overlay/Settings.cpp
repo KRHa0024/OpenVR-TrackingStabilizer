@@ -18,27 +18,15 @@ constexpr Rgb Hex(unsigned v) { return {((v >> 16) & 255) / 255.0f, ((v >> 8) & 
 
 // Status colors avoid each theme's accent hue (Crimson uses orange for "lost", for example).
 const Theme kThemes[] = {
-    {"Dark Blue", "ダーク・ブルー", Hex(0x408ce6), Hex(0x121419), Hex(0x1c2129), Hex(0xebedf2), Hex(0x59d973), Hex(0xff9e33), Hex(0xf25959), Hex(0x73b3ff)},
+    {"Dark Blue", "ダーク・ブルー", Hex(0x4a90d9), Hex(0x14171b), Hex(0x20252b), Hex(0xe6e9ed), Hex(0x6fbf82), Hex(0xe8a13c), Hex(0xe8716b), Hex(0x4a90d9)},
     {"Crimson", "クリムゾン", Hex(0xee0040), Hex(0x140d10), Hex(0x1f1519), Hex(0xf6edf0), Hex(0x3ddc97), Hex(0xffd166), Hex(0xff8a3d), Hex(0x8ab4ff)},
     {"Dark Purple", "ダーク・パープル", Hex(0x9e66f2), Hex(0x14121c), Hex(0x211c2e), Hex(0xf0ebf7), Hex(0x66e099), Hex(0xffa64d), Hex(0xff6180), Hex(0xbf99ff)},
     {"Light", "ライト", Hex(0x2160c4), Hex(0xedf0f5), Hex(0xffffff), Hex(0x1a1f26), Hex(0x13843a), Hex(0xb85a00), Hex(0xc41f1f), Hex(0x1a5bc4)},
 };
 
-float Luminance(const Rgb& c) {
-    auto lin = [](float v) { return v <= 0.03928f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
-    return 0.2126f * lin(c.r) + 0.7152f * lin(c.g) + 0.0722f * lin(c.b);
-}
-
 std::string HexStr(const Rgb& c) {
     char buf[16];
     std::snprintf(buf, sizeof(buf), "#%02x%02x%02x", int(std::lround(c.r * 255)), int(std::lround(c.g * 255)), int(std::lround(c.b * 255)));
-    return buf;
-}
-
-std::string Rgba(const Rgb& c, float a) {
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "rgba(%d,%d,%d,%d)", int(std::lround(c.r * 255)), int(std::lround(c.g * 255)), int(std::lround(c.b * 255)),
-                  int(std::lround(a * 255)));
     return buf;
 }
 
@@ -52,32 +40,29 @@ bool IsLight(const Theme& t) { return t.background.r + t.background.g + t.backgr
 // Headings in the accent color, lifted toward white on dark themes so they stay readable.
 Rgb AccentText(const Theme& t) { return IsLight(t) ? t.accent : Mix(t.accent, {1, 1, 1}, 0.28f); }
 
+// White text goes on it, so it is a little darker than the accent on dark themes.
+Rgb OnFill(const Theme& t) { return IsLight(t) ? t.accent : Mix(t.accent, {0, 0, 0}, 0.24f); }
+
 std::map<std::string, std::string> ThemeTokens(const Theme& t) {
     const bool light = IsLight(t);
     std::map<std::string, std::string> m;
     m["bg"] = HexStr(t.background);
     m["panel"] = HexStr(t.panel);
     m["text"] = HexStr(t.text);
-    m["dim"] = HexStr(Mix(t.text, t.background, 0.42f));
+    m["dim"] = HexStr(Mix(t.text, t.background, 0.34f));
+    m["side"] = HexStr(Mix(t.background, t.panel, 0.55f));     // the menu
+    m["on"] = HexStr(OnFill(t));                                // switches and selected segments
+    m["selected"] = HexStr(light ? t.accent : Mix(t.accent, t.background, 0.40f)); // the current menu entry
+    m["off"] = HexStr(Mix(t.text, t.background, 0.34f));
+    m["rowHot"] = HexStr(Mix(t.background, t.hold, light ? 0.16f : 0.12f)); // a device being corrected
+    m["rowLost"] = HexStr(Mix(t.background, t.lost, light ? 0.14f : 0.12f));
     m["line"] = HexStr(Mix(t.panel, t.text, 0.14f));
-    m["button"] = HexStr(Mix(t.panel, t.accent, light ? 0.12f : 0.28f));
-    m["rowAlt"] = HexStr(Mix(t.panel, t.text, 0.035f));
     m["accent"] = HexStr(t.accent);
     m["accentText"] = HexStr(AccentText(t));
-    m["onAccent"] = Luminance(t.accent) < 0.35f ? "#ffffff" : "#111111";
-    m["accentSoft"] = Rgba(t.accent, 0.22f);
-    m["accentSoftSolid"] = HexStr(Mix(t.panel, t.accent, 0.35f));
     m["ok"] = HexStr(t.ok);
     m["hold"] = HexStr(t.hold);
     m["lost"] = HexStr(t.lost);
     m["beacon"] = HexStr(t.beacon);
-    m["okSoft"] = Rgba(t.ok, 0.16f);
-    m["holdSoft"] = Rgba(t.hold, 0.16f);
-    m["lostSoft"] = Rgba(t.lost, 0.16f);
-    m["holdTint"] = Rgba(t.hold, 0.10f);
-    m["lostTint"] = Rgba(t.lost, 0.10f);
-    m["okEdge"] = Rgba(t.ok, 0.55f);
-    m["holdEdge"] = Rgba(t.hold, 0.70f);
     return m;
 }
 

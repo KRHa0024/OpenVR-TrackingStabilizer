@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <iterator>
 #include <sstream>
 
 namespace ots {
@@ -32,7 +33,15 @@ void AppState::AddUiLog(const std::string& text) {
     e.kind = "ui";
     e.text = text;
     e.unixMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    log.push_back(std::move(e));
+    AppendLog({std::move(e)}, false);
+}
+
+void AppState::AppendLog(std::vector<LogEntry> entries, bool clear) {
+    if (entries.empty() && !clear) return;
+    auto next = clear ? std::make_shared<std::vector<LogEntry>>() : std::make_shared<std::vector<LogEntry>>(*log);
+    next->insert(next->end(), std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end()));
+    if (next->size() > 3000) next->erase(next->begin(), next->begin() + (next->size() - 3000));
+    log = std::move(next);
 }
 
 void DriverClient::Start() {
@@ -124,6 +133,9 @@ void DriverClient::Poll(bool withTrace) {
     if (!status) {
         std::lock_guard lock(state_.m);
         state_.driverConnected = false;
+        state_.models.clear(); // nothing stale on the map or in VR
+        state_.filterDevices.clear();
+        state_.recording = false;
         return;
     }
     const auto devices = PipeRequest("devices", 200);
@@ -151,6 +163,7 @@ void DriverClient::Poll(bool withTrace) {
     state_.driverConnected = true;
     state_.driverStatusRaw = *status;
     state_.recording = js["recording"].Bool();
+    state_.recordingFailed = js["writeFailed"].Bool();
     state_.recordingPath = js["path"].Str();
 
     if (jd["ok"].Bool()) {
@@ -162,6 +175,11 @@ void DriverClient::Poll(bool withTrace) {
             f.handReady = d["handReady"].Bool();
             f.handActive = d["handActive"].Bool();
             f.handSide = int(d["handSide"].Num());
+            f.part = d["part"].Str();
+            f.legReady = d["legReady"].Bool();
+            f.legActive = d["legActive"].Bool();
+            f.legLengthCm = float(d["legLengthCm"].Num());
+            f.outliers = int(d["outliers"].Num());
             f.lighthouse = d["lighthouse"].Bool(true);
             f.bodyActive = d["bodyActive"].Bool();
             f.torsoLengthCm = float(d["torsoLengthCm"].Num());
@@ -190,9 +208,9 @@ void DriverClient::Poll(bool withTrace) {
         f.imuEnabled = c["imuEnabled"].Bool();
         f.bodyEnabled = c["bodyEnabled"].Bool();
         f.handEnabled = c["handEnabled"].Bool();
-        f.handShoulderWidthCm = float(c["handShoulderWidthCm"].Num(36));
-        f.handArmReachCm = float(c["handArmReachCm"].Num(70));
-        f.handMaxPredictionMs = float(c["handMaxPredictionMs"].Num(3000));
+        f.outlierEnabled = c["outlierEnabled"].Bool();
+        f.bodyLeftFootSerial = c["bodyLeftFootSerial"].Str();
+        f.bodyRightFootSerial = c["bodyRightFootSerial"].Str();
         f.bodyWaistSerial = c["bodyWaistSerial"].Str();
         f.bodyHmdSerial = c["bodyHmdSerial"].Str();
         f.bodyHmdAuto = c["bodyHmdAuto"].Str();
@@ -207,27 +225,30 @@ void DriverClient::Poll(bool withTrace) {
     }
     if (jl["ok"].Bool()) {
         const uint64_t next = uint64_t(jl["next"].Num());
-        if (next < state_.logNext) state_.log.clear(); // driver restarted
+        const bool restarted = next < state_.logNext;
+        std::vector<LogEntry> entries;
         for (const Json& e : jl["entries"].Arr()) {
             LogEntry le;
             le.seq = uint64_t(e["seq"].Num());
             le.unixMs = int64_t(e["ms"].Num());
             le.kind = e["kind"].Str();
             le.text = e["text"].Str();
-            state_.log.push_back(std::move(le));
+            entries.push_back(std::move(le));
         }
         state_.logNext = next;
-        if (state_.log.size() > 3000) state_.log.erase(state_.log.begin(), state_.log.begin() + (state_.log.size() - 3000));
+        state_.AppendLog(std::move(entries), restarted);
     }
     if (withTrace) {
         state_.traceSupported = jt["ok"].Bool();
         if (state_.traceSupported) {
             const double now = jt["now"].Num();
-            if (now < state_.traceNow) state_.trace.clear(); // driver restarted
+            const bool restarted = now < state_.traceNow;
+            auto next = restarted ? std::make_shared<TraceMap>() : std::make_shared<TraceMap>(*state_.trace);
+            if (restarted) traceSince_ = 0;
             state_.traceNow = now;
             state_.traceNowLocalMs = SteadyMs();
             for (const Json& d : jt["devices"].Arr()) {
-                auto& samples = state_.trace[d["serial"].Str()];
+                auto& samples = (*next)[d["serial"].Str()];
                 for (const Json& s : d["s"].Arr()) {
                     const auto& a = s.Arr();
                     if (a.size() < 9) continue;
@@ -242,11 +263,14 @@ void DriverClient::Poll(bool withTrace) {
                     traceSince_ = std::max(traceSince_, t.t);
                 }
             }
-            for (auto& [serial, samples] : state_.trace) {
+            for (auto it = next->begin(); it != next->end();) {
+                auto& samples = it->second;
                 size_t drop = 0;
                 while (drop < samples.size() && samples[drop].t < now - 25) ++drop;
                 samples.erase(samples.begin(), samples.begin() + drop);
+                it = samples.empty() ? next->erase(it) : std::next(it);
             }
+            state_.trace = std::move(next);
         }
     }
 }

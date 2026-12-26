@@ -23,7 +23,7 @@ struct OverlaySettings {
     int theme = 0;                 // index into Themes(); 0 = Dark Blue
     std::string lang = "en";       // "en" or "ja"
     MapMode mapMode = MapMode::ThreeD;
-    float camYaw = 0.7f, camPitch = 0.55f, camDistance = 6.0f; // 3D map orbit camera
+    float camYaw = 0.7f, camPitch = 0.4f, camDistance = 4.5f; // 3D map orbit camera
     float camTargetX = 0, camTargetY = 1, camTargetZ = 0;        // the point it orbits around (panned by the user)
     bool logDriver = true, logOts = true, logFilter = true, logUi = true;
     bool desktopWindow = true;
@@ -35,12 +35,13 @@ int ThemeCount();
 const Theme& GetTheme(int i); // out-of-range -> the default theme
 
 // Colors derived from a theme, as "#rrggbb" / "rgba(...)" strings keyed by the ${name} tokens used in
-// app.rcss and app.rml (bg, panel, text, dim, line, button, accent, accentText, onAccent, ...).
+// app.rcss and app.rml (bg, side, panel, text, dim, line, accent, on, selected, ...).
 std::map<std::string, std::string> ThemeTokens(const Theme& t);
 // Same derivations as ThemeTokens, for code that draws directly (lane graph, map).
 Rgb Mix(const Rgb& a, const Rgb& b, float t);
 bool IsLight(const Theme& t);
 Rgb AccentText(const Theme& t);
+Rgb OnFill(const Theme& t);
 
 std::filesystem::path OverlaySettingsPath();
 OverlaySettings LoadOverlaySettings();            // defaults when the file is missing or broken

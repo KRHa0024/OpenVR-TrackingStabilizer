@@ -11,7 +11,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
-#include <optional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -57,6 +57,7 @@ public:
 
     bool DesktopWindowWanted() const { return settings_.desktopWindow; }
     bool ModelInVrWanted() const { return settings_.modelInVr; }
+    bool ModelOnScreen() const { return view_ == "main" && settings_.modelOnMap; }
     void SetDesktopWindow(bool show);
 
     // Screenshot mode.
@@ -65,7 +66,7 @@ public:
 
     struct Lane {
         int index = 0;
-        Rml::String name, serial, icon, state, stateClass, drift, tone;
+        Rml::String name, detail, state, stateClass, drift, tone;
         bool on = false, locked = false;
         bool operator==(const Lane&) const = default;
     };
@@ -74,32 +75,46 @@ public:
         bool operator==(const LogLine&) const = default;
     };
     struct LogKind {
-        Rml::String id, label, help;
+        Rml::String id, label;
         bool on = false;
         bool operator==(const LogKind&) const = default;
     };
     struct Device {
         int index = 0;
-        Rml::String model, serial, icon, batt, battClass, battIcon, state, stateClass, sub, holds;
-        bool hasBatt = false, on = false, locked = false, alt = false;
+        Rml::String name, model, serial, batt, battClass, state, stateClass, holds;
+        bool charging = false, on = false, locked = false;
         bool operator==(const Device&) const = default;
     };
     struct Base {
         Rml::String serial, ch, height, tilt, state, stateClass;
-        bool alt = false;
         bool operator==(const Base&) const = default;
     };
+    struct Toggle {
+        Rml::String key, label, status;
+        bool on = false;
+        bool operator==(const Toggle&) const = default;
+    };
+    struct Option {
+        Rml::String serial, label;
+        bool on = false;
+        bool operator==(const Option&) const = default;
+    };
+    struct Part {
+        Rml::String key, label, status, value;
+        std::vector<Option> options;
+        bool operator==(const Part&) const = default;
+    };
     struct Param {
-        Rml::String key, label, help, group, display;
-        float value = 0, slider = 0; // slider: value mapped to the input's fixed 0..1000 range
+        Rml::String key, label, group, display;
+        float slider = 0; // the value mapped to the input's fixed 0..1000 range (outside it when the value is out of range)
         float min = 0, max = 1, step = 1;
         bool operator==(const Param&) const = default;
     };
-    struct ThemeCard {
+    struct ThemeItem {
         int index = 0;
-        Rml::String name, bg, panel, accent, text, ok, hold, lost, edge;
-        bool active = false, isDefault = false;
-        bool operator==(const ThemeCard&) const = default;
+        Rml::String name, accent;
+        bool active = false;
+        bool operator==(const ThemeItem&) const = default;
     };
 
 private:
@@ -108,9 +123,15 @@ private:
     void Toast(const std::string& text, bool log = true);
     const std::string& T(const char* key) const;
 
-    void BuildMain(const StateData& s);
+    std::string NameOf(const DeviceInfo& d) const;
+    std::string LogText(const LogEntry& e) const;
+    void BuildLanes(const StateData& s);
+    void BuildLog(const StateData& s);
     void BuildDevices(const StateData& s);
-    void BuildSettings(const StateData& s);
+    void BuildBody(const StateData& s);
+    void BuildParams(const StateData& s);
+    void BuildRecording(const StateData& s);
+    void BuildThemes();
     void BuildScene(const StateData& s);
 
     // Event handlers (names match data-event-* in app.rml).
@@ -118,6 +139,9 @@ private:
     void OnSetParam(const std::string& key, float value);
     void SaveDriverSetting(const std::string& key, const std::string& value);
     void SendDeviceLists();
+    void SetDriverBool(const std::string& key, bool on);
+    bool DriverBool(const std::string& key, bool reported) const;
+    void SetBodyDevice(const std::string& key, const std::string& serial);
 
     template <class T>
     void Set(T& field, const T& value, const char* name) {
@@ -140,33 +164,28 @@ private:
 
     // The devices of the latest snapshot: mouse events call the handlers between Updates.
     std::vector<DeviceInfo> latestDevices_;
+    FilterConfig latestFilter_;
+    std::map<std::string, std::string> names_; // serial (upper case) -> where it is worn, in the UI language
+    std::shared_ptr<const std::vector<LogEntry>> logShown_;
+    std::string logKey_;
 
     // Bound to the data model.
-    Rml::String view_ = "main", lang_, version_, warning_, heroLine_, heroWord_, sessionText_, lanesEmpty_, mapMode_;
-    Rml::String toast_, settingsPath_, recordLabel_, recordIcon_, logFilterCount_;
-    bool mapPan_ = false, filterOn_ = false, recording_ = false, logMenu_ = false, logFiltered_ = false, allowHmd_ = false;
-    bool desktopWindow_ = false, modelOnMap_ = true, modelInVr_ = false;
-    bool bodyEnabled_ = false;
-    bool handEnabled_ = false;
-    Rml::String handStatus_;
-    std::optional<bool> handWanted_;
-    std::optional<bool> imuWanted_;
-    std::chrono::steady_clock::time_point imuWantedAt_{};
-    bool imuEnabled_ = false;
-    Rml::String imuStatus_;
-    std::chrono::steady_clock::time_point handWantedAt_{};
-    Rml::String bodyStatus_, bodyWaist_, bodyHmd_;
-    std::vector<Device> bodyWaistChoices_, bodyHmdChoices_;
-    std::optional<bool> bodyWanted_;
-    std::chrono::steady_clock::time_point bodyWantedAt_{};
-    int deviceCount_ = 0, holdingCount_ = 0;
+    Rml::String view_ = "main", lang_, version_, connection_, targetsText_, holdingText_, sessionText_, lanesEmpty_, mapMode_;
+    Rml::String toast_, settingsPath_, recordLabel_, recordState_, recordStateClass_, recordPath_;
+    Rml::String picker_; // key of the open device list on the body model page
+    bool connected_ = false, laneDense_ = false, mapPan_ = false, filterOn_ = false, recording_ = false, logMenu_ = false, logFiltered_ = false;
+    bool allowHmd_ = false, desktopWindow_ = false, modelOnMap_ = true, modelInVr_ = false;
+    int holdingCount_ = 0;
     std::vector<Lane> lanes_;
+    std::chrono::steady_clock::time_point driftAt_{};
     std::vector<LogLine> log_;
     std::vector<LogKind> logKinds_;
     std::vector<Device> devices_;
     std::vector<Base> bases_;
+    std::vector<Toggle> toggles_;
+    std::vector<Part> parts_;
     std::vector<Param> params_;
-    std::vector<ThemeCard> themes_;
+    std::vector<ThemeItem> themes_;
 
     // UI-side state.
     std::chrono::steady_clock::time_point toastUntil_{};
@@ -176,10 +195,7 @@ private:
     std::map<std::string, std::pair<bool, std::chrono::steady_clock::time_point>> deviceOverride_; // serial -> wanted
     bool listsLoaded_ = false; // include_ / exclude_ hold the driver's lists
     std::vector<std::string> include_, exclude_;                                   // what we last asked the driver for
-    std::optional<bool> filterWanted_;
-    std::chrono::steady_clock::time_point filterWantedAt_{};
-    std::optional<bool> allowHmdWanted_;
-    std::chrono::steady_clock::time_point allowHmdWantedAt_{};
+    std::map<std::string, std::pair<bool, std::chrono::steady_clock::time_point>> wanted_; // driver switches just used, until then
 };
 
 } // namespace ots

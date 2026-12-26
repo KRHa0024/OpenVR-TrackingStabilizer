@@ -12,115 +12,87 @@
 </head>
 <body data-model="app" class="{%lang%}">
 
-<header>
-	<img class="appicon" src="icon.png"/>
-	<h1>OpenVR Tracking Stabilizer</h1>
-	<span class="version">v{{version}}</span>
-	<span class="badge" data-if="recording">● {%recordingBadge%}</span>
-	<span class="warn" data-if="warning != ''">{{warning}}</span>
+<nav>
+	<div class="appname">OpenVR Tracking Stabilizer</div>
+	<div class="item" data-class-current="view == 'main'" data-event-click="setView('main')"><span>{%navMain%}</span></div>
+	<div class="item" data-class-current="view == 'devices'" data-event-click="setView('devices')"><span>{%navDevices%}</span></div>
+	<div class="item" data-class-current="view == 'body'" data-event-click="setView('body')"><span>{%navBody%}</span></div>
+	<div class="item" data-class-current="view == 'recovery'" data-event-click="setView('recovery')"><span>{%navRecovery%}</span></div>
+	<div class="item" data-class-current="view == 'display'" data-event-click="setView('display')"><span>{%navDisplay%}</span></div>
+	<div class="item" data-class-current="view == 'recording'" data-event-click="setView('recording')"><span>{%navRecording%}</span><span class="rec" data-if="recording">REC</span></div>
+	<div class="item" data-class-current="view == 'about'" data-event-click="setView('about')"><span>{%navAbout%}</span></div>
 	<div class="grow"></div>
-	<nav>
-		<div class="tab" data-class-current="view == 'main'" data-event-click="setView('main')"><svg src="icons/activity.svg"/><span class="tip">{%tabMain%}</span></div>
-		<div class="tab" data-class-current="view == 'devices'" data-event-click="setView('devices')"><svg src="icons/tracker.svg"/><span class="tip">{%tabDevices%}</span></div>
-		<div class="tab" data-class-current="view == 'settings'" data-event-click="setView('settings')"><svg src="icons/settings.svg"/><span class="tip">{%tabSettings%}</span></div>
-	</nav>
-</header>
+	<div class="foot"><div data-class-s-lost="!connected">{{connection}}</div><div>v{{version}}</div></div>
+</nav>
 
-<!-- ======================= correction (main) ======================= -->
+<!-- ======================= correction ======================= -->
 <main data-if="view == 'main'">
-	<div class="leftcol">
-		<div class="panel hero" data-class-off="!filterOn">
-			<div class="switch" data-class-on="filterOn" data-event-click="toggleFilter()"><div class="knob"></div></div>
-			<div class="grow col" style="gap: 2dp;">
-				<div class="row"><span class="title">{%correction%}</span><span class="word">{{heroWord}}</span></div>
-				<div class="line"><span class="nowrap">{{heroLine}}</span>
-					<div class="pen" data-event-click="setView('devices')"><svg src="icons/pencil.svg"/></div></div>
-			</div>
-			<div class="stats">
-				<div class="row">
-					<div class="stat"><span class="label">{%statDevices%}</span><span class="value">{{deviceCount}}</span></div>
-					<div class="stat"><span class="label">{%statHolding%}</span><span class="value" data-class-hot="holdingCount > 0">{{holdingCount}}</span></div>
-				</div>
-				<span class="session">{{sessionText}}</span>
-			</div>
-		</div>
-
-		<div class="panel lanes">
-			<div class="head">
-								<div class="grow"></div>
-				<span class="legend"><span class="ln"></span><span>{%legendOut%}</span></span>
-				<span class="legend"><span class="ln raw"></span><span>{%legendRaw%}</span></span>
-				<span class="legend"><span class="strip" style="background-color: ${hold};"></span><span>{%legendHeld%}</span></span>
-				<span class="legend"><span class="strip" style="background-color: ${lost};"></span><span>{%legendLost%}</span></span>
-			</div>
-			<div class="lanebox">
-				<div class="lanelabels">
-					<div class="lanerow" data-for="r, i : lanes" data-class-first="i == 0" data-class-busy="r.tone == 'busy'" data-class-lost="r.tone == 'lost'">
-						<div class="name" data-class-off="!r.on">
-							<svg data-attr-src="r.icon"/><span class="grow nowrap">{{r.name}}</span>
-							<div class="switch small" data-class-on="r.on" data-class-locked="r.locked" data-event-click="toggleDevice(r.index)"><div class="knob"></div></div>
-						</div>
-						<div class="serial">{{r.serial}}</div>
-						<div class="status"><span data-attr-class="'nowrap ' + r.stateClass">{{r.state}}</span><span class="drift">{{r.drift}}</span></div>
-					</div>
-				</div>
-				<lanegraph id="lanegraph">
-					<span class="axis" style="right: 14dp; bottom: 6dp;">{%now%}</span>
-					<span class="axis" style="left: 48%; bottom: 6dp;">-10s</span>
-					<span class="axis" style="left: 8dp; bottom: 6dp;">-20s</span>
-				</lanegraph>
-			</div>
-			<div class="empty" data-if="lanes.size == 0">{{lanesEmpty}}</div>
-		</div>
+	<div class="title">
+		<h1>{%correction%}</h1>
+		<div class="switch" data-class-on="filterOn" data-event-click="toggleFilter()"><span class="on">ON</span><div class="knob"></div><span class="off">OFF</span></div>
+		<div class="grow"></div>
+		<div class="stat">{{targetsText}}</div>
+		<div class="stat" data-class-s-hold="holdingCount > 0">{{holdingText}}</div>
+		<div class="stat">{{sessionText}}</div>
 	</div>
 
-	<div class="rightcol">
-		<div class="panel map">
-			<div class="head">
-				<h2><svg src="icons/map.svg"/><span>{%map%}</span></h2>
-				<div class="grow"></div>
-				<div class="btn icon" data-if="mapMode == '3d'" data-event-click="resetCamera()"><svg src="icons/rotate-ccw.svg"/></div>
-				<div class="seg icons">
-					<div data-class-on="mapMode == 'top'" data-event-click="setMapMode('top')"><svg src="icons/view-top.svg"/><span class="tip">{%mapTop%}</span></div>
-					<div data-class-on="mapMode == 'side'" data-event-click="setMapMode('side')"><svg src="icons/view-side.svg"/><span class="tip">{%mapSide%}</span></div>
-					<div data-class-on="mapMode == '3d'" data-event-click="setMapMode('3d')"><svg src="icons/box.svg"/><span class="tip">{%map3d%}</span></div>
-				</div>
+	<div class="thead lanes">
+		<span class="l-name">{%colDevice%}</span><span class="l-state">{%colState%}</span>
+		<div class="l-graph"><span>{%laneTitle%}</span><div class="grow"></div>
+			<span class="ln"></span><span>{%legendOut%}</span><span class="ln raw"></span><span>{%legendRaw%}</span></div>
+		<span class="l-drift">{%colDrift%}</span><span class="l-switch"><span>{%colCorrect%}</span></span>
+	</div>
+	<div class="lanebody" data-class-dense="laneDense">
+		<div class="lanelist">
+			<div class="lane" data-for="r : lanes" data-class-busy="r.tone == 'busy'" data-class-lost="r.tone == 'lost'">
+				<div class="l-name"><span class="n">{{r.name}}</span><span class="m">{{r.detail}}</span></div>
+				<div class="l-state"><span data-attr-class="r.stateClass">{{r.state}}</span></div>
+				<div class="l-graph"></div>
+				<div class="l-drift">{{r.drift}}</div>
+				<div class="l-switch"><div class="switch" data-class-on="r.on" data-class-locked="r.locked" data-event-click="toggleDevice(r.index)"><span class="on">ON</span><div class="knob"></div><span class="off">OFF</span></div></div>
 			</div>
-			<div class="mapbox">
-				<mapview id="mapview"/>
-				<div class="seg icons maptools" data-if="mapMode == '3d'">
+			<lanegraph id="lanegraph"/>
+		</div>
+		<div class="empty" data-if="lanes.size == 0">{{lanesEmpty}}</div>
+	</div>
+
+	<div class="lower">
+		<div class="map">
+			<div class="head">
+				<h2>{%map%}</h2>
+				<div class="grow"></div>
+				<div class="btn icon" data-if="mapMode == '3d'" data-event-click="resetCamera()"><svg src="icons/rotate-ccw.svg"/><span class="tip">{%mapReset%}</span></div>
+				<div class="seg icons" data-if="mapMode == '3d'">
 					<div data-class-on="!mapPan" data-event-click="setMapTool('orbit')"><svg src="icons/rotate-3d.svg"/><span class="tip">{%toolOrbit%}</span></div>
 					<div data-class-on="mapPan" data-event-click="setMapTool('pan')"><svg src="icons/move.svg"/><span class="tip">{%toolPan%}</span></div>
 				</div>
-				<div class="maphint" data-if="mapMode == '3d' &amp;&amp; !mapPan">{%mapHint%}</div>
-				<div class="maphint" data-if="mapMode == '3d' &amp;&amp; mapPan">{%mapHintPan%}</div>
-				<div class="maplegend">
-					<span><span class="dot" style="background-color: ${ok};"></span><span>{%stTracking%}</span></span>
-					<span><span class="dot ring" style="background-color: ${hold};"></span><span>{%stHold%}</span></span>
-					<span><span class="dot ghost"></span><span>{%rawPos%}</span></span>
-					<span><span class="dot sq" style="background-color: ${beacon};"></span><span>{%baseStation%}</span></span>
+				<div class="seg icons">
+					<div data-class-on="mapMode == 'top'" data-event-click="setMapMode('top')"><svg src="icons/view-top.svg"/><span class="tip">{%mapTop%}</span></div>
+					<div data-class-on="mapMode == 'side'" data-event-click="setMapMode('side')"><svg src="icons/view-side.svg"/><span class="tip">{%mapSide%}</span></div>
+					<div data-class-on="mapMode == '3d'" data-event-click="setMapMode('3d')"><svg src="icons/box.svg"/><span class="tip">3D</span></div>
 				</div>
+			</div>
+			<div class="mapbox"><mapview id="mapview"/></div>
+			<div class="legend">
+				<span class="mark" style="background-color: ${ok};"></span><span>{%stTracking%}</span>
+				<span class="mark" style="background-color: ${hold};"></span><span>{%stHold%}</span>
+				<span class="mark raw"></span><span>{%rawPos%}</span>
+				<span class="mark" style="background-color: ${beacon};"></span><span>{%baseStation%}</span>
 			</div>
 		</div>
 
-		<div class="panel log">
+		<div class="log">
 			<div class="head">
-				<h2><svg src="icons/list.svg"/><span>{%log%}</span></h2>
+				<h2>{%log%}</h2>
 				<div class="grow"></div>
-				<div class="btn small" data-class-pressed="logMenu || logFiltered" data-event-click="toggleLogMenu()">
-					<svg src="icons/list-filter.svg"/><span>{%logFilterBtn%}</span><span class="count" data-if="logFiltered">{{logFilterCount}}</span>
-				</div>
+				<div class="btn icon" data-class-pressed="logMenu || logFiltered" data-event-click="toggleLogMenu()"><svg src="icons/list-filter.svg"/><span class="tip" data-if="!logMenu">{%logFilterBtn%}</span></div>
 			</div>
 			<div class="loglines">
 				<div class="logline" data-for="e : log"><span class="time">{{e.time}}</span><span data-attr-class="'text ' + e.cls">{{e.text}}</span></div>
 			</div>
 			<div class="popover" data-if="logMenu">
 				<div class="check" data-for="k : logKinds" data-class-on="k.on" data-event-click="toggleLogKind(k.id)">
-					<div class="box"><svg src="icons/check.svg"/></div>
-					<div class="col" style="gap: 2dp;">
-						<div class="what"><span data-attr-class="'kdot k-' + k.id"></span><span>{{k.label}}</span></div>
-						<div class="help">{{k.help}}</div>
-					</div>
+					<div class="box"><svg src="icons/check.svg"/></div><span>{{k.label}}</span>
 				</div>
 			</div>
 		</div>
@@ -128,158 +100,144 @@
 </main>
 
 <!-- ======================= devices ======================= -->
-<main class="stack" data-if="view == 'devices'">
-	<div class="panel devices">
-		<h2><svg src="icons/tracker.svg"/><span>{%devices%}</span></h2>
-		<div class="thead">
-			<span class="c-name"><span>{%colDevice%}</span></span><span class="c-correct"><span>{%colCorrect%}</span></span><span class="c-batt"><span>{%colBattery%}</span></span>
-			<span class="c-state"><span>{%colStatus%}</span></span><span class="c-holds"><span>{%colHolds%}</span></span>
-		</div>
-		<div class="trow" data-for="d : devices" data-class-alt="d.alt">
-			<div class="c-name"><svg data-attr-src="d.icon" data-attr-class="d.stateClass"/>
-				<div class="col" style="min-width: 0;"><span class="model">{{d.model}}</span><span class="serial">{{d.serial}}</span></div></div>
-			<div class="c-correct"><div class="switch" data-class-on="d.on" data-class-locked="d.locked" data-event-click="toggleDevice(d.index)"><div class="knob"></div></div></div>
-			<div data-attr-class="'c-batt ' + d.battClass"><svg data-attr-src="d.battIcon" data-if="d.hasBatt" data-attr-class="d.battClass"/><span>{{d.batt}}</span></div>
-			<div class="c-state"><span data-attr-class="d.stateClass">{{d.state}}</span><span class="sub" data-if="d.sub != ''">{{d.sub}}</span></div>
-			<div class="c-holds">{{d.holds}}</div>
-		</div>
+<main class="scroll" data-if="view == 'devices'">
+	<div class="title"><h1>{%devices%}</h1></div>
+	<div class="thead">
+		<span class="d-name">{%colDevice%}</span><span class="d-serial">{%colSerial%}</span><span class="d-state">{%colState%}</span>
+		<span class="d-batt"><span>{%colBattery%}</span></span><span class="d-holds">{%colHolds%}</span><span class="d-switch"><span>{%colCorrect%}</span></span>
+	</div>
+	<div class="trow" data-for="d : devices">
+		<div class="d-name"><span class="n">{{d.name}}</span><span class="m">{{d.model}}</span></div>
+		<div class="d-serial">{{d.serial}}</div>
+		<div class="d-state"><span data-attr-class="d.stateClass">{{d.state}}</span></div>
+		<div class="d-batt"><span data-attr-class="d.battClass">{{d.batt}}</span><svg src="icons/battery-charging.svg" class="s-ok" data-if="d.charging"/></div>
+		<div class="d-holds">{{d.holds}}</div>
+		<div class="d-switch"><div class="switch" data-class-on="d.on" data-class-locked="d.locked" data-event-click="toggleDevice(d.index)"><span class="on">ON</span><div class="knob"></div><span class="off">OFF</span></div></div>
+	</div>
+	<div class="srow">
+		<div class="label"><span>{%allowHmd%}</span><span class="caution">{%allowHmdWarn%}</span></div>
+		<div class="switch" data-class-on="allowHmd" data-event-click="toggleAllowHmd()"><span class="on">ON</span><div class="knob"></div><span class="off">OFF</span></div>
 	</div>
 
-	<div class="panel bases">
-		<h2><svg src="icons/basestation.svg"/><span>{%baseStations%}</span></h2>
-		<div class="thead">
-			<span class="c-serial"><span>{%colSerial%}</span></span><span class="c-height"><span>{%colHeight%}</span></span><span class="c-tilt"><span>{%colTilt%}</span></span>
-			<span class="c-bsstate"><span>{%colState%}</span></span>
-		</div>
-		<div class="trow" data-for="b : bases" data-class-alt="b.alt">
-			<div class="c-serial"><svg src="icons/basestation.svg" data-attr-class="b.stateClass"/>
-				<div class="col" style="min-width: 0;"><span class="mono" style="font-size: 15dp;">{{b.serial}}</span>
-					<span class="dim" style="font-size: 13dp;">{{b.ch}}</span></div></div>
-			<div class="c-height">{{b.height}}</div>
-			<div class="c-tilt">{{b.tilt}}</div>
-			<div class="c-bsstate"><span data-attr-class="b.stateClass">{{b.state}}</span></div>
-		</div>
+	<h3>{%baseStations%}</h3>
+	<div class="thead">
+		<span class="d-name">{%colSerial%}</span><span class="d-serial">{%colChannel%}</span><span class="d-state">{%colState%}</span>
+		<span class="d-batt"><span>{%colHeight%}</span></span><span class="d-holds">{%colTilt%}</span><span class="d-switch"></span>
+	</div>
+	<div class="trow low" data-for="b : bases">
+		<div class="d-name"><span class="n">{{b.serial}}</span></div>
+		<div class="d-serial">{{b.ch}}</div>
+		<div class="d-state"><span data-attr-class="b.stateClass">{{b.state}}</span></div>
+		<div class="d-batt"><span>{{b.height}}</span></div>
+		<div class="d-holds">{{b.tilt}}</div>
+		<div class="d-switch"></div>
 	</div>
 </main>
 
-<!-- ======================= settings ======================= -->
-<main data-if="view == 'settings'">
-	<div class="panel settings">
-		<h2><svg src="icons/sliders-horizontal.svg"/><span>{%filterTitle%}</span></h2>
-		<p>{%filterNote%}</p>
-		<div class="btn" style="align-self: flex-start;" data-event-click="setView('devices')">
-			<svg src="icons/tracker.svg"/><span>{%changeTargets%}</span><svg src="icons/chevron-right.svg"/>
+<!-- ======================= body model ======================= -->
+<main class="scroll" data-if="view == 'body'">
+	<div class="title"><h1>{%navBody%}</h1></div>
+	<div class="form">
+		<h3>{%groupModel%}</h3>
+		<div class="srow" data-for="t : toggles">
+			<span class="label">{{t.label}}</span>
+			<span class="status">{{t.status}}</span>
+			<div class="switch" data-class-on="t.on" data-event-click="toggleDriver(t.key)"><span class="on">ON</span><div class="knob"></div><span class="off">OFF</span></div>
 		</div>
-		<div class="col" style="gap: 4dp;">
-			<div class="check" data-class-on="allowHmd" data-event-click="toggleAllowHmd()"><div class="box"><svg src="icons/check.svg"/></div><span>{%allowHmd%}</span></div>
-			<div class="warnline"><svg src="icons/triangle-alert.svg"/><span class="grow">{%allowHmdWarn%}</span></div>
-		</div>
-		<div class="sep"></div>
-		<h3>{%bodyTitle%}</h3>
-		<div class="check" data-class-on="imuEnabled" data-event-click="toggleImu()"><div class="box"><svg src="icons/check.svg"/></div><span>{%imuToggle%}</span></div>
-		<p data-if="imuEnabled">{%imuHelp%}</p>
-		<p>{{imuStatus}}</p>
-		<div class="check" data-class-on="modelOnMap" data-event-click="toggleModelMap()"><div class="box"><svg src="icons/check.svg"/></div><span>{%modelOnMap%}</span></div>
-		<div class="check" data-class-on="modelInVr" data-event-click="toggleModelVr()"><div class="box"><svg src="icons/check.svg"/></div><span>{%modelInVr%}</span></div>
-		<div class="check" data-class-on="handEnabled" data-event-click="toggleHand()"><div class="box"><svg src="icons/check.svg"/></div><span>{%handToggle%}</span></div>
-		<p data-if="handEnabled">{%handHelp%}</p>
-		<p>{{handStatus}}</p>
-		<div class="check" data-class-on="bodyEnabled" data-event-click="toggleBody()"><div class="box"><svg src="icons/check.svg"/></div><span>{%bodyToggle%}</span></div>
-		<p data-if="bodyEnabled">{%bodyHelp%}</p>
-		<p>{{bodyStatus}}</p>
-		<div class="col" style="gap: 8dp;" data-if="bodyEnabled">
-		<div class="group">{%bodyWaist%}: {{bodyWaist}}</div>
-		<div class="row" style="gap: 8dp; flex-wrap: wrap;">
-			<div class="btn" data-for="d : bodyWaistChoices" data-class-pressed="d.on" data-event-click="setBodyDevice('waist', d.index)"><span>{{d.model}} ({{d.serial}})</span></div>
-			<div class="btn" data-event-click="setBodyDevice('waist', -1)"><span>{%bodyClear%}</span></div>
-		</div>
-		</div>
-		<div class="col" style="gap: 8dp;" data-if="bodyEnabled || handEnabled">
-		<div class="group">{%bodyHmd%}: {{bodyHmd}}</div>
-		<div class="row" style="gap: 8dp; flex-wrap: wrap;">
-			<div class="btn" data-for="d : bodyHmdChoices" data-class-pressed="d.on" data-event-click="setBodyDevice('head', d.index)"><span>{{d.model}} ({{d.serial}})</span></div>
-			<div class="btn" data-event-click="setBodyDevice('head', -1)"><span>{%bodyClear%}</span></div>
-		</div>
-		</div>
-		<div class="sep"></div>
-		<div class="param" data-for="p : params">
-			<div class="group" data-if="p.group != ''">{{p.group}}</div>
-			<div class="top">
-				<span class="name">{{p.label}}</span>
-				<input type="range" min="0" max="1000" step="1" data-attr-value="p.slider"
-					data-event-change="setParam(p.key, ev.value)"/>
-				<span class="val">{{p.display}}</span>
+
+		<h3>{%groupParts%}</h3>
+		<div class="srow" data-for="p : parts" data-class-front="picker == p.key">
+			<span class="label">{{p.label}}</span>
+			<span class="status">{{p.status}}</span>
+			<div class="select" data-class-open="picker == p.key">
+				<div class="value" data-event-click="openPicker(p.key)"><span>{{p.value}}</span><svg src="icons/chevron-right.svg"/></div>
+				<div class="options" data-if="picker == p.key">
+					<div class="option" data-for="o : p.options" data-class-on="o.on" data-event-click="setBodyDevice(p.key, o.serial)"><span>{{o.label}}</span></div>
+				</div>
 			</div>
-			<div class="help">{{p.help}}</div>
 		</div>
-		<div class="row" style="gap: 10dp;">
-			<div class="btn" data-event-click="resetParams()"><svg src="icons/rotate-ccw.svg"/><span>{%resetDefaults%}</span></div>
+
+		<h3>{%groupModelView%}</h3>
+		<div class="srow">
+			<span class="label">{%modelOnMap%}</span>
+			<div class="switch" data-class-on="modelOnMap" data-event-click="toggleModelMap()"><span class="on">ON</span><div class="knob"></div><span class="off">OFF</span></div>
 		</div>
-		<div class="sep"></div>
-		<h3>{%recordTitle%}</h3>
-		<p style="margin-top: -6dp; font-size: 13dp;">{%recordNote%}</p>
-		<div class="row" style="gap: 10dp;">
-			<div class="btn" data-event-click="toggleRecording()"><svg data-attr-src="recordIcon"/><span>{{recordLabel}}</span></div>
-			<div class="btn" data-if="recording" data-event-click="addMarker()"><svg src="icons/flag.svg"/><span>{%addMarker%}</span></div>
+		<div class="srow">
+			<span class="label">{%modelInVr%}</span>
+			<div class="switch" data-class-on="modelInVr" data-event-click="toggleModelVr()"><span class="on">ON</span><div class="knob"></div><span class="off">OFF</span></div>
 		</div>
 	</div>
+	<div class="catcher" data-if="picker != ''" data-event-click="openPicker('')"></div>
+</main>
 
-	<div class="sidecol">
-		<div class="panel" style="flex-direction: row; align-items: center; gap: 16dp;">
-			<h2><svg src="icons/languages.svg"/><span>{%language%}</span></h2>
-			<div class="grow"></div>
-			<div class="seg big">
+<!-- ======================= recovery ======================= -->
+<main class="scroll" data-if="view == 'recovery'">
+	<div class="title"><h1>{%navRecovery%}</h1></div>
+	<div class="form">
+		<div data-for="p : params">
+			<h3 data-if="p.group != ''">{{p.group}}</h3>
+			<div class="srow">
+				<span class="label">{{p.label}}</span>
+				<input type="range" min="0" max="1000" step="1" data-attr-value="p.slider" data-event-change="setParam(p.key, ev.value)"/>
+				<span class="val">{{p.display}}</span>
+			</div>
+		</div>
+		<div class="buttons"><div class="btn" data-event-click="resetParams()"><span>{%resetDefaults%}</span></div></div>
+	</div>
+</main>
+
+<!-- ======================= display ======================= -->
+<main class="scroll" data-if="view == 'display'">
+	<div class="title"><h1>{%navDisplay%}</h1></div>
+	<div class="form">
+		<div class="srow">
+			<span class="label">{%language%}</span>
+			<div class="seg wide">
 				<div data-class-on="lang == 'en'" data-event-click="setLang('en')"><span>English</span></div>
 				<div data-class-on="lang == 'ja'" data-event-click="setLang('ja')"><span>日本語</span></div>
 			</div>
 		</div>
-
-		<div class="panel">
-			<h2><svg src="icons/palette.svg"/><span>{%theme%}</span></h2>
-			<div class="themes">
-				<div class="theme" data-for="t : themes" data-class-on="t.active" data-event-click="setTheme(t.index)">
-					<div class="preview" data-style-background-color="t.bg" data-style-border-color="t.edge">
-						<div class="pv-panel" data-style-background-color="t.panel">
-							<div class="pv-bar" data-style-background-color="t.accent"></div>
-							<div class="pv-line" data-style-background-color="t.text"></div>
-							<div class="pv-line" data-style-background-color="t.text" style="width: 70%;"></div>
-						</div>
-						<div class="pv-dots">
-							<div class="pv-dot" data-style-background-color="t.ok"></div>
-							<div class="pv-dot" data-style-background-color="t.hold"></div>
-							<div class="pv-dot" data-style-background-color="t.lost"></div>
-						</div>
-					</div>
-					<div class="tname"><span>{{t.name}}</span><span class="tag" data-if="t.isDefault">{%defaultTag%}</span></div>
-				</div>
+		<div class="srow">
+			<span class="label">{%theme%}</span>
+			<div class="seg wide">
+				<div data-for="t : themes" data-class-on="t.active" data-event-click="setTheme(t.index)"><span class="swatch" data-style-background-color="t.accent"></span><span>{{t.name}}</span></div>
 			</div>
 		</div>
-
-		<div class="panel">
-			<h2><svg src="icons/monitor.svg"/><span>{%display%}</span></h2>
-			<div class="check" data-class-on="desktopWindow" data-event-click="toggleDesktop()"><div class="box"><svg src="icons/check.svg"/></div><span>{%desktopWindow%}</span></div>
-			<div class="row" style="gap: 12dp;">
-				<span class="dim" style="width: 150dp;">{%mapDefault%}</span>
-				<div class="seg icons">
-					<div data-class-on="mapMode == 'top'" data-event-click="setMapMode('top')"><svg src="icons/view-top.svg"/><span class="tip">{%mapTop%}</span></div>
-					<div data-class-on="mapMode == 'side'" data-event-click="setMapMode('side')"><svg src="icons/view-side.svg"/><span class="tip">{%mapSide%}</span></div>
-					<div data-class-on="mapMode == '3d'" data-event-click="setMapMode('3d')"><svg src="icons/box.svg"/><span class="tip">{%map3d%}</span></div>
-				</div>
-			</div>
-			<p style="font-size: 13dp; word-break: break-all;">{%savedTo%} {{settingsPath}}</p>
+		<div class="srow">
+			<span class="label">{%desktopWindow%}</span>
+			<div class="switch" data-class-on="desktopWindow" data-event-click="toggleDesktop()"><span class="on">ON</span><div class="knob"></div><span class="off">OFF</span></div>
 		</div>
+	</div>
+</main>
 
-		<div class="panel about">
-			<h2><svg src="icons/info.svg"/><span>{%about%}</span></h2>
-			<div class="who">
-				<img class="big" src="icon.png"/>
-				<div class="grow col" style="gap: 6dp;">
-					<div class="row" style="gap: 8dp; align-items: baseline;"><span class="appname">OpenVR Tracking Stabilizer</span><span class="mono dim" style="font-size: 13dp;">v{{version}}</span></div>
-					<div class="by"><span class="dim">{%madeBy%}</span><img class="avatar" src="author.png"/><span>{%creator%}</span><span class="gh">@KRHa_0024</span></div>
-					<div class="btn" style="align-self: flex-start; margin-top: 4dp;" data-event-click="openGithub()"><svg src="icons/github.svg"/><span>GitHub</span></div>
-				</div>
-			</div>
+<!-- ======================= recording ======================= -->
+<main class="scroll" data-if="view == 'recording'">
+	<div class="title"><h1>{%navRecording%}</h1></div>
+	<div class="form">
+		<p>{%recordNote%}</p>
+		<div class="srow">
+			<span class="label">{%colState%}</span>
+			<span data-attr-class="recordStateClass">{{recordState}}</span>
 		</div>
+		<div class="srow" data-if="recordPath != ''">
+			<span class="label short">{%recordFile%}</span>
+			<span class="path">{{recordPath}}</span>
+		</div>
+		<div class="buttons">
+			<div class="btn" data-event-click="toggleRecording()"><span>{{recordLabel}}</span></div>
+			<div class="btn" data-class-locked="!recording" data-event-click="addMarker()"><span>{%addMarker%}</span></div>
+		</div>
+	</div>
+</main>
+
+<!-- ======================= about ======================= -->
+<main class="scroll" data-if="view == 'about'">
+	<div class="title"><h1>{%navAbout%}</h1></div>
+	<div class="form">
+		<div class="srow"><span class="label">OpenVR Tracking Stabilizer</span><span>v{{version}}</span></div>
+		<div class="srow"><span class="label">{%madeBy%}</span><img class="avatar" src="author.png"/><span>{%creator%}</span></div>
+		<div class="srow"><span class="label short">{%savedTo%}</span><span class="path">{{settingsPath}}</span></div>
+		<div class="buttons"><div class="btn" data-event-click="openGithub()"><span>GitHub</span></div></div>
 	</div>
 </main>
 

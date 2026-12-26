@@ -2,33 +2,11 @@
 
 #include <openvr.h>
 
-#include <cmath>
+#include <chrono>
 #include <cstring>
-#include <map>
+#include <vector>
 
 namespace ots {
-
-const char* TrackingResultName(int result) {
-    switch (result) {
-    case vr::TrackingResult_Uninitialized: return "未初期化";
-    case vr::TrackingResult_Calibrating_InProgress: return "調整中";
-    case vr::TrackingResult_Calibrating_OutOfRange: return "範囲外";
-    case vr::TrackingResult_Running_OK: return "OK";
-    case vr::TrackingResult_Running_OutOfRange: return "範囲外(動作中)";
-    case vr::TrackingResult_Fallback_RotationOnly: return "回転のみ";
-    default: return "?";
-    }
-}
-
-const char* DeviceClassName(int deviceClass) {
-    switch (deviceClass) {
-    case vr::TrackedDeviceClass_HMD: return "HMD";
-    case vr::TrackedDeviceClass_Controller: return "コントローラー";
-    case vr::TrackedDeviceClass_GenericTracker: return "トラッカー";
-    case vr::TrackedDeviceClass_TrackingReference: return "ベースステーション";
-    default: return "その他";
-    }
-}
 
 namespace {
 
@@ -39,6 +17,29 @@ std::string StringProp(vr::IVRSystem* sys, uint32_t i, vr::ETrackedDevicePropert
     return err == vr::TrackedProp_Success ? std::string(buf) : std::string();
 }
 
+DeviceInfo ReadProperties(vr::IVRSystem* sys, uint32_t i, vr::ETrackedDeviceClass cls) {
+    DeviceInfo d;
+    d.index = i;
+    d.deviceClass = cls;
+    d.serial = StringProp(sys, i, vr::Prop_SerialNumber_String);
+    d.model = StringProp(sys, i, vr::Prop_ModelNumber_String);
+    vr::ETrackedPropertyError err = vr::TrackedProp_Success;
+    d.role = sys->GetInt32TrackedDeviceProperty(i, vr::Prop_ControllerRoleHint_Int32, &err);
+    d.hasBattery = sys->GetBoolTrackedDeviceProperty(i, vr::Prop_DeviceProvidesBatteryStatus_Bool, &err) && err == vr::TrackedProp_Success;
+    if (d.hasBattery) {
+        d.battery = sys->GetFloatTrackedDeviceProperty(i, vr::Prop_DeviceBatteryPercentage_Float, &err);
+        d.charging = sys->GetBoolTrackedDeviceProperty(i, vr::Prop_DeviceIsCharging_Bool, &err);
+    }
+    if (cls == vr::TrackedDeviceClass_TrackingReference) {
+        d.modeLabel = StringProp(sys, i, vr::Prop_ModeLabel_String);
+    }
+    if (cls == vr::TrackedDeviceClass_GenericTracker) { // "vive_tracker_left_foot" once a role is set in Manage Trackers
+        const std::string type = StringProp(sys, i, vr::Prop_ControllerType_String), prefix = "vive_tracker_";
+        if (type.rfind(prefix, 0) == 0) d.steamVrRole = type.substr(prefix.size());
+    }
+    return d;
+}
+
 } // namespace
 
 void PollVr(AppState& state) {
@@ -46,58 +47,46 @@ void PollVr(AppState& state) {
     if (!sys) return;
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
     sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0, poses, vr::k_unMaxTrackedDeviceCount);
-    // An invalid pose carries a zero matrix; keep showing such a device where it was last seen
-    // instead of drawing it at the origin.
-    std::map<uint32_t, DeviceInfo> previous;
-    {
-        std::lock_guard lock(state.m);
-        for (const DeviceInfo& d : state.devices) previous[d.index] = d;
-    }
 
-    std::vector<DeviceInfo> devices;
-    for (uint32_t i = 0; i < vr::k_unMaxTrackedDeviceCount; ++i) {
-        const vr::ETrackedDeviceClass cls = sys->GetTrackedDeviceClass(i);
+    // Names, roles and batteries change rarely and every property is a call into vrserver: about once a
+    // second, or when a device appears. Only the poses are read every frame.
+    static std::vector<DeviceInfo> devices; // render thread only
+    static auto propertiesAt = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    bool refresh = now - propertiesAt > std::chrono::seconds(1);
+    size_t known = 0;
+    for (uint32_t i = 0; i < vr::k_unMaxTrackedDeviceCount && !refresh; ++i) {
+        const int cls = sys->GetTrackedDeviceClass(i);
         if (cls == vr::TrackedDeviceClass_Invalid) continue;
-        DeviceInfo d;
-        d.index = i;
-        d.deviceClass = cls;
-        d.connected = sys->IsTrackedDeviceConnected(i);
-        d.serial = StringProp(sys, i, vr::Prop_SerialNumber_String);
-        d.model = StringProp(sys, i, vr::Prop_ModelNumber_String);
-        vr::ETrackedPropertyError err = vr::TrackedProp_Success;
-        d.role = sys->GetInt32TrackedDeviceProperty(i, vr::Prop_ControllerRoleHint_Int32, &err);
-        d.hasBattery = sys->GetBoolTrackedDeviceProperty(i, vr::Prop_DeviceProvidesBatteryStatus_Bool, &err) && err == vr::TrackedProp_Success;
-        if (d.hasBattery) {
-            d.battery = sys->GetFloatTrackedDeviceProperty(i, vr::Prop_DeviceBatteryPercentage_Float, &err);
-            d.charging = sys->GetBoolTrackedDeviceProperty(i, vr::Prop_DeviceIsCharging_Bool, &err);
+        refresh = known >= devices.size() || devices[known].index != i || devices[known].deviceClass != cls;
+        ++known;
+    }
+    if (refresh) {
+        propertiesAt = now;
+        std::vector<DeviceInfo> next;
+        for (uint32_t i = 0; i < vr::k_unMaxTrackedDeviceCount; ++i) {
+            const vr::ETrackedDeviceClass cls = sys->GetTrackedDeviceClass(i);
+            if (cls == vr::TrackedDeviceClass_Invalid) continue;
+            DeviceInfo d = ReadProperties(sys, i, cls);
+            // An invalid pose carries a zero matrix; keep showing such a device where it was last seen
+            // instead of drawing it at the origin.
+            for (const DeviceInfo& old : devices)
+                if (old.index == i && old.serial == d.serial) d.position = old.position, d.forward = old.forward, d.right = old.right, d.up = old.up;
+            next.push_back(std::move(d));
         }
-        if (cls == vr::TrackedDeviceClass_TrackingReference) {
-            d.modeLabel = StringProp(sys, i, vr::Prop_ModeLabel_String);
-            const float l = sys->GetFloatTrackedDeviceProperty(i, vr::Prop_FieldOfViewLeftDegrees_Float, &err);
-            if (err == vr::TrackedProp_Success) {
-                const float r = sys->GetFloatTrackedDeviceProperty(i, vr::Prop_FieldOfViewRightDegrees_Float, &err);
-                const float t = sys->GetFloatTrackedDeviceProperty(i, vr::Prop_FieldOfViewTopDegrees_Float, &err);
-                const float b = sys->GetFloatTrackedDeviceProperty(i, vr::Prop_FieldOfViewBottomDegrees_Float, &err);
-                if (l + r > 1) d.fovH = l + r;
-                if (t + b > 1) d.fovV = t + b;
-            }
-        }
-        const vr::TrackedDevicePose_t& p = poses[i];
+        devices = std::move(next);
+    }
+    for (DeviceInfo& d : devices) {
+        const vr::TrackedDevicePose_t& p = poses[d.index];
+        d.connected = p.bDeviceIsConnected;
         d.poseValid = p.bPoseIsValid;
         d.trackingResult = p.eTrackingResult;
+        if (!p.bPoseIsValid) continue;
         const auto& m = p.mDeviceToAbsoluteTracking.m;
         d.position = {m[0][3], m[1][3], m[2][3]};
         d.forward = {-m[0][2], -m[1][2], -m[2][2]};
         d.right = {m[0][0], m[1][0], m[2][0]};
         d.up = {m[0][1], m[1][1], m[2][1]};
-        if (!p.bPoseIsValid) {
-            auto it = previous.find(i);
-            if (it != previous.end()) {
-                d.position = it->second.position;
-                d.forward = it->second.forward, d.right = it->second.right, d.up = it->second.up;
-            }
-        }
-        devices.push_back(std::move(d));
     }
 
     std::vector<Vec3> area;
@@ -112,7 +101,7 @@ void PollVr(AppState& state) {
 
     std::lock_guard lock(state.m);
     state.vrConnected = true;
-    state.devices = std::move(devices);
+    state.devices = devices;
     state.playArea = std::move(area);
     std::memcpy(state.rawToStanding, rawToStanding.m, sizeof(state.rawToStanding));
 }

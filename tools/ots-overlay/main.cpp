@@ -35,10 +35,10 @@ namespace {
 
 constexpr const char* kAppKey = "ots.trackingstabilizer.manager";
 constexpr const char* kOverlayKey = "ots.trackingstabilizer.dashboard";
-// Layout size in dp (app.rcss). The UI renders at kMinScale or more pixels per dp: at least 1600 px wide
+// Layout size in dp (app.rcss). The UI renders at kMinScale or more pixels per dp: at least 1920 px wide
 // for the VR overlay, more when the desktop window is bigger than that.
-constexpr int kWidth = 1120, kHeight = 700;
-constexpr float kMinScale = 1600.0f / kWidth;
+constexpr int kWidth = 1280, kHeight = 800;
+constexpr float kMinScale = 1920.0f / kWidth;
 int Px(float dp, float scale) { return int(std::lround(dp * scale)); }
 
 void AttachParentConsole() {
@@ -78,6 +78,8 @@ std::string Utf8(const std::filesystem::path& p) {
 // Demo state for --screenshot: a typical setup with made-up serials, the waist tracker mid-loss.
 void FillDemo(ots::StateData& s, double now) {
     using namespace ots;
+    TraceMap trace;
+    std::vector<LogEntry> entries;
     s.vrConnected = s.driverConnected = true;
     s.playArea = {{-1.5f, 0, -1.2f}, {1.5f, 0, -1.2f}, {1.5f, 0, 1.2f}, {-1.5f, 0, 1.2f}};
     struct Demo {
@@ -107,6 +109,7 @@ void FillDemo(ots::StateData& s, double now) {
     for (const Demo& d : demo) {
         DeviceInfo di;
         di.index = d.index, di.deviceClass = d.cls, di.serial = d.serial, di.model = d.model, di.role = d.role, di.connected = true;
+        di.steamVrRole = d.index == 3 ? "left_foot" : d.index == 4 ? "right_foot" : d.index == 7 ? "waist" : "";
         di.poseValid = true, di.trackingResult = vr::TrackingResult_Running_OK;
         di.position = d.pos, di.forward = {0, 0, -1};
         di.hasBattery = d.batt >= 0, di.battery = d.batt;
@@ -116,13 +119,14 @@ void FillDemo(ots::StateData& s, double now) {
         f.serial = d.serial;
         f.mode = d.cls == vr::TrackedDeviceClass_HMD ? "bypass" : "filtered";
         f.state = "TRACKING";
+        f.part = d.role ? "hand" : d.index == 3 ? "leftFoot" : d.index == 4 ? "rightFoot" : d.index == 7 ? "waist" : "";
         f.holds = int(d.index % 5);
         if (d.period <= 0) {
             s.filterDevices[d.index] = f;
             continue;
         }
         // 30 Hz trace with the scripted loss: raw drifts away, output holds, then blends back.
-        auto& tr = s.trace[d.serial];
+        auto& tr = trace[d.serial];
         for (double t = now - 22; t <= now; t += 1.0 / 30) {
             const double ph = std::fmod(t + d.offset, d.period), dt = ph - (d.period - 6);
             TraceSample smp;
@@ -150,6 +154,7 @@ void FillDemo(ots::StateData& s, double now) {
         if (last == 'H') f.stateSeconds = std::fmod(now + d.offset, d.period) - (d.period - 6);
         s.filterDevices[d.index] = f;
     }
+    s.trace = std::make_shared<TraceMap>(std::move(trace));
     s.traceSupported = true;
     s.traceNow = now;
     s.traceNowLocalMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -164,13 +169,17 @@ void FillDemo(ots::StateData& s, double now) {
     bs(2, "LHB-5D6E7F02", {-1.9f, 2.2f, -1.7f}, {0.6f, -0.5f, 0.62f}, "13");
     bs(5, "LHB-5D6E7F03", {0.2f, 2.4f, 2.1f}, {-0.05f, -0.55f, -0.83f}, "4");
     s.filter.valid = s.filter.enabled = true;
-    // Both arms of the hand model; the right hand is hidden and estimated (rawToStanding is identity here).
-    s.models.push_back({"LHR-1A2B3C04", true, true, true, true, {0.1f, 1.5f, 0.12f}, {0.28f, 1.4f, 0.12f}, {0.38f, 1.16f, 0.02f},
+    s.filter.bodyHmdAuto = "LHR-1A2B3C01";
+    // The body model's arms, spine and legs; the waist is hidden and estimated (rawToStanding is identity here).
+    s.models.push_back({"LHR-1A2B3C04", true, false, true, true, {0.1f, 1.5f, 0.12f}, {0.28f, 1.4f, 0.12f}, {0.38f, 1.16f, 0.02f},
                         {0.35f, 1.05f, -0.2f}});
     s.models.push_back({"LHR-1A2B3C06", true, false, true, true, {0.1f, 1.5f, 0.12f}, {-0.08f, 1.4f, 0.12f}, {-0.2f, 1.15f, 0.0f},
                         {-0.3f, 1.0f, -0.25f}});
+    s.models.push_back({"LHR-1A2B3C05", false, true, false, false, {0.1f, 1.5f, 0.12f}, {}, {}, {0.08f, 0.98f, 0.12f}});
+    s.models.push_back({"LHR-1A2B3C02", false, false, true, true, {0.08f, 0.98f, 0.12f}, {-0.02f, 0.9f, 0.12f}, {-0.1f, 0.5f, 0.04f}, {-0.12f, 0.08f, 0.1f}});
+    s.models.push_back({"LHR-1A2B3C03", false, false, true, true, {0.08f, 0.98f, 0.12f}, {0.17f, 0.9f, 0.12f}, {0.17f, 0.5f, 0.05f}, {0.14f, 0.08f, 0.12f}});
     const int64_t t0 = 1792831200000;
-    auto log = [&](int64_t dt, const char* kind, const char* text) { s.log.push_back({0, t0 + dt, kind, text}); };
+    auto log = [&](int64_t dt, const char* kind, const char* text) { entries.push_back({0, t0 + dt, kind, text}); };
     log(0, "driver", "LHR-1A2B3C05 C: SOB: drop S-4 seeing S-1 (5D6E7F01) S-13 (5D6E7F02)");
     log(250, "filter", "LHR-1A2B3C05 TRACKING -> HOLD (result not OK)");
     log(2250, "driver", "LHR-1A2B3C05 C: Resetting tracking: no optical samples for 2002ms");
@@ -179,6 +188,24 @@ void FillDemo(ots::StateData& s, double now) {
     log(7301, "filter", "LHR-1A2B3C05 PROBATION -> BLEND (probation passed)");
     log(7501, "filter", "LHR-1A2B3C05 BLEND -> TRACKING (blend done)");
     log(9000, "ots", "recording started: sessions\\20261025-212015_overlay.otsrec");
+    log(9500, "filter", "LHR-1A2B3C05 TRACKING -> HOLD (jumped away from the body)");
+    s.log = std::make_shared<std::vector<LogEntry>>(std::move(entries));
+}
+
+// More trackers than fit in the tall rows: chest, knees and elbows, one of them without a role.
+void AddTrackers(ots::StateData& s) {
+    const char* roles[] = {"chest", "left_knee", "right_knee", "left_elbow", ""};
+    for (uint32_t i = 0; i < 5; ++i) {
+        ots::DeviceInfo d = s.devices[1];
+        d.index = 20 + i;
+        d.serial = "LHR-1A2B3C1" + std::to_string(i);
+        d.steamVrRole = roles[i];
+        d.position = {-0.3f + 0.15f * i, i == 0 ? 1.3f : i < 3 ? 0.5f : 1.2f, 0.1f};
+        s.devices.push_back(d);
+        ots::FilterDeviceInfo f;
+        f.serial = d.serial, f.mode = "filtered", f.state = "TRACKING";
+        s.filterDevices[d.index] = f;
+    }
 }
 
 // Mouse events arrive between frames, outside UiApp::Update: click like that and report what reached the driver.
@@ -193,6 +220,8 @@ void ClickChecks(ots::Gfx& gfx, ots::OverlaySettings& settings, FILE* report) {
     ots::StateData s;
     FillDemo(s, 103.0);
     s.filter.bodyEnabled = true;
+    s.filter.bodyLeftFootSerial = "LHR-1A2B3C02";
+    s.filter.smoothing = 143; // out of the slider's range: opening the page must not change it
     auto frames = [&] {
         for (int f = 0; f < 3; ++f) {
             ui.Update(s);
@@ -217,21 +246,41 @@ void ClickChecks(ots::Gfx& gfx, ots::OverlaySettings& settings, FILE* report) {
         ui.Context()->GetDocument(0)->GetElementsByClassName(all, name);
         return all;
     };
-    auto button = [&](const char* text) -> Rml::Element* {
-        for (Rml::Element* e : byClass("btn"))
-            if (e->GetInnerRML().find(text) != Rml::String::npos) return e;
+    auto byText = [&](const char* cls, const char* text) -> Rml::Element* {
+        for (Rml::Element* e : byClass(cls))
+            if (e->IsVisible(true) && e->GetInnerRML().find(text) != Rml::String::npos) return e;
         return nullptr;
     };
-    ui.SetView("settings");
+    auto deviceSwitch = [&](bool on) -> Rml::Element* {
+        for (Rml::Element* e : byClass("switch"))
+            if (e->IsVisible(true) && !e->IsClassSet("locked") && e->GetParentNode()->IsClassSet("l-switch") && e->IsClassSet("on") == on) return e;
+        return nullptr;
+    };
+    ui.SetView("body");
     frames();
-    click("waist tracker", button("LHR-1A2B3C05"));
-    click("reference HMD", button("LHR-1A2B3C01"));
+    click("open waist list", byText("value", "1A2B3C05"));
+    frames();
+    click("waist = the left foot's tracker", byText("option", "LHR-1A2B3C02"));
+    frames();
+    click("list closed", byText("option", "LHR-1A2B3C02"));
+    for (Rml::Element* e : byClass("srow"))
+        if (e->IsVisible(true) && e->GetInnerRML().find("handEnabled") == Rml::String::npos && e->GetNumChildren() > 2) {
+            click("first switch", e->GetChild(2));
+            break;
+        }
+    sent.clear();
+    ui.SetView("recovery");
+    frames();
+    std::fprintf(report, "open the recovery page: %d commands\n", int(sent.size()));
+    click("smoothing slider", ui.Context()->GetDocument(0)->QuerySelector("input"));
     ui.SetView("main");
     frames();
-    Rml::Element* lane = nullptr;
-    for (Rml::Element* e : byClass("switch"))
-        if (!lane && e->IsClassSet("small") && e->IsVisible(true) && !e->IsClassSet("locked")) lane = e;
-    click("device switch", lane);
+    click("device switch off", deviceSwitch(true));
+    s.filter.trackers = s.filter.controllers = false; // kinds switched off as a whole
+    for (auto& [index, f] : s.filterDevices) f.mode = "bypass";
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100)); // the earlier click no longer counts
+    frames();
+    click("device switch on, kind off", deviceSwitch(false));
 
     ui.Shutdown(); // only one UI at a time
 
@@ -244,11 +293,11 @@ void ClickChecks(ots::Gfx& gfx, ots::OverlaySettings& settings, FILE* report) {
             fresh.Update(s);
             gfx.Render(fresh.Context());
         }
-        lane = nullptr;
+        Rml::Element* lane = nullptr;
         Rml::ElementList all;
         fresh.Context()->GetDocument(0)->GetElementsByClassName(all, "switch");
         for (Rml::Element* e : all)
-            if (!lane && e->IsClassSet("small") && e->IsVisible(true) && !e->IsClassSet("locked")) lane = e;
+            if (!lane && e->IsVisible(true) && !e->IsClassSet("locked") && e->GetParentNode()->IsClassSet("l-switch")) lane = e;
         sent.clear();
         if (lane) {
             const Rml::Vector2f at = lane->GetAbsoluteOffset(Rml::BoxArea::Border) + lane->GetBox().GetSize(Rml::BoxArea::Border) / 2.0f;
@@ -287,26 +336,20 @@ int Screenshots(const std::filesystem::path& dir) {
         int theme;
         bool logMenu;
         ots::MapMode map;
-        float mouseX = -1, mouseY = -1; // hover here (tooltips)
-        float scale = kMinScale;          // render pixels per dp (more: a high-DPI desktop window)
-        bool body = false;
-        bool hand = false;
+        float scale = kMinScale; // render pixels per dp (more: a high-DPI desktop window)
+        bool full = false;       // every option on and more trackers
     };
+    constexpr auto k3d = ots::MapMode::ThreeD, kTop = ots::MapMode::Top, kSide = ots::MapMode::Side;
     const Shot shots[] = {
-        {L"main_ja", "main", "ja", 0, false, ots::MapMode::ThreeD},  {L"main_en", "main", "en", 0, false, ots::MapMode::ThreeD},
-        {L"main_logmenu", "main", "ja", 0, true, ots::MapMode::Top}, {L"devices_ja", "devices", "ja", 0, false, ots::MapMode::ThreeD},
-        {L"settings_ja", "settings", "ja", 0, false, ots::MapMode::ThreeD}, {L"settings_en", "settings", "en", 0, false, ots::MapMode::Side},
-        {L"main_crimson", "main", "ja", 1, false, ots::MapMode::Side}, {L"main_light", "main", "en", 3, false, ots::MapMode::ThreeD},
-        {L"tooltip_tab", "main", "ja", 0, false, ots::MapMode::ThreeD, 1031, 28},
-        {L"tooltip_map", "main", "en", 0, false, ots::MapMode::ThreeD, 992, 95},
-        {L"tooltip_maptool", "main", "ja", 0, false, ots::MapMode::ThreeD, 711, 144},
-        {L"main_ja_2x", "main", "ja", 0, false, ots::MapMode::ThreeD, -1, -1, 2.0f},
-        {L"devices_ja_2x", "devices", "ja", 0, false, ots::MapMode::ThreeD, -1, -1, 2.0f},
-        {L"settings_ja_2x", "settings", "ja", 0, false, ots::MapMode::ThreeD, -1, -1, 2.0f},
-        {L"settings_body_ja", "settings", "ja", 0, false, ots::MapMode::ThreeD, -1, -1, kMinScale, true},
-        {L"settings_body_en", "settings", "en", 0, false, ots::MapMode::ThreeD, -1, -1, kMinScale, true},
-        {L"settings_hand_ja", "settings", "ja", 0, false, ots::MapMode::ThreeD, -1, -1, kMinScale, false, true},
-        {L"settings_hand_en", "settings", "en", 0, false, ots::MapMode::ThreeD, -1, -1, kMinScale, false, true},
+        {L"main_ja", "main", "ja", 0, false, k3d}, {L"main_en", "main", "en", 0, false, k3d}, {L"main_logmenu", "main", "ja", 0, true, kTop},
+        {L"main_full", "main", "ja", 0, false, kSide, kMinScale, true}, {L"main_1x", "main", "ja", 0, false, k3d, 1.0f},
+        {L"main_crimson", "main", "ja", 1, false, k3d}, {L"main_purple", "main", "ja", 2, false, k3d}, {L"main_light", "main", "en", 3, false, k3d},
+        {L"devices_ja", "devices", "ja", 0, false, k3d}, {L"devices_en", "devices", "en", 0, false, k3d, kMinScale, true},
+        {L"body_ja", "body", "ja", 0, false, k3d}, {L"body_full_ja", "body", "ja", 0, false, k3d, kMinScale, true},
+        {L"body_full_en", "body", "en", 0, false, k3d, kMinScale, true}, {L"body_light", "body", "ja", 3, false, k3d, kMinScale, true},
+        {L"recovery_ja", "recovery", "ja", 0, false, k3d}, {L"recovery_en", "recovery", "en", 0, false, k3d},
+        {L"display_ja", "display", "ja", 0, false, k3d}, {L"display_en", "display", "en", 0, false, k3d, 2.0f},
+        {L"recording_ja", "recording", "ja", 0, false, k3d, kMinScale, true}, {L"about_ja", "about", "ja", 0, false, k3d},
     };
     for (const Shot& shot : shots) {
         settings.lang = shot.lang;
@@ -321,25 +364,22 @@ int Screenshots(const std::filesystem::path& dir) {
         ui.SetScale(shot.scale);
         ui.SetView(shot.view);
         ui.SetLogMenu(shot.logMenu);
+        if (std::wstring_view(shot.name) == L"main_light") ui.MouseMove(778, 467); // the name of an icon button
+        else ui.MouseLeave();
         ots::StateData s;
         FillDemo(s, 103.0);
-        if (shot.body) {
-            s.filter.imuEnabled = true;
+        if (shot.full) {
+            AddTrackers(s);
+            s.recording = true, s.recordingPath = "C:\\sessions\\20261025-212015_overlay.otsrec";
+            s.filter.handEnabled = s.filter.bodyEnabled = s.filter.outlierEnabled = s.filter.imuEnabled = true;
             for (auto& [index, f] : s.filterDevices)
-                if (f.mode == "filtered") f.imuOpen = true, f.imuAligned = index != 5, f.imuRate = 1000;
-            s.filterDevices[7].imuActive = true;
-            s.filter.bodyEnabled = true;
-            s.filter.bodyWaistSerial = "LHR-1A2B3C05"; s.filter.bodyHmdSerial = "LHR-1A2B3C01";
-            s.filterDevices[7].bodyReady = s.filterDevices[7].bodyActive = true; s.filterDevices[7].torsoLengthCm = 52;
-        }
-        if (shot.hand) {
-            s.filter.handEnabled = true; s.filter.bodyHmdSerial = "LHR-1A2B3C01";
-            s.filterDevices[6].handSide = 1; s.filterDevices[8].handSide = -1;
+                if (f.mode == "filtered") f.imuOpen = true, f.imuAligned = index != 6;
+            s.filterDevices[6].handSide = 1, s.filterDevices[8].handSide = -1;
             s.filterDevices[6].handReady = s.filterDevices[8].handReady = true;
-            s.filterDevices[6].handActive = true;
+            s.filterDevices[7].bodyReady = s.filterDevices[7].bodyActive = true, s.filterDevices[7].torsoLengthCm = 52, s.filterDevices[7].outliers = 1;
+            s.filterDevices[3].legReady = true, s.filterDevices[3].legLengthCm = 88;
         }
         for (int f = 0; f < 3; ++f) { // a few frames so layout and data bindings settle
-            if (shot.mouseX >= 0) ui.MouseMove(shot.mouseX, shot.mouseY);
             ui.Update(s);
             gfx.Render(ui.Context());
         }
@@ -362,7 +402,8 @@ bool Register() {
     vr::IVRApplications* apps = vr::VRApplications();
     if (!apps) return false;
     const std::string manifest = Utf8(ExeDir() / "manifest.vrmanifest");
-    if (apps->IsApplicationInstalled(kAppKey)) {
+    const bool known = apps->IsApplicationInstalled(kAppKey), autoLaunch = known && apps->GetApplicationAutoLaunch(kAppKey);
+    if (known) {
         char dir[MAX_PATH * 4] = {};
         vr::EVRApplicationError e = vr::VRApplicationError_None;
         apps->GetApplicationPropertyString(kAppKey, vr::VRApplicationProperty_WorkingDirectory_String, dir, sizeof(dir), &e);
@@ -375,7 +416,8 @@ bool Register() {
     } else if (apps->AddApplicationManifest(manifest.c_str(), false) != vr::VRApplicationError_None) {
         return false;
     }
-    apps->SetApplicationAutoLaunch(kAppKey, true);
+    // Start with SteamVR from the first run on; after that it is the user's choice in SteamVR's settings.
+    apps->SetApplicationAutoLaunch(kAppKey, known ? autoLaunch : true);
     return true;
 }
 
@@ -418,7 +460,9 @@ int RunOverlay(bool unregister) {
     if (!Register()) std::fprintf(stderr, "registration for auto-launch failed (continuing)\n");
 
     ots::Gfx gfx;
-    if (!gfx.Init(Px(kWidth, kMinScale), Px(kHeight, kMinScale), ExeDir())) {
+    int32_t adapter = -1;
+    vr::VRSystem()->GetDXGIOutputInfo(&adapter);
+    if (!gfx.Init(Px(kWidth, kMinScale), Px(kHeight, kMinScale), ExeDir(), adapter)) {
         Fatal(L"Direct3D 11 / RmlUi の初期化に失敗しました。");
         vr::VR_Shutdown();
         return 1;
@@ -465,7 +509,7 @@ int RunOverlay(bool unregister) {
     cb.mouseLeave = [&] { ui.MouseLeave(); };
     cb.closed = [&] { ui.SetDesktopWindow(false); };
     cb.showRequested = [&] { ui.SetDesktopWindow(true); };
-    std::function<bool()> frame; // set below
+    std::function<void()> frame; // set below
     cb.tick = [&] { if (frame) frame(); };
     const bool haveDesktop = desktop.Create(gfx.Device(), kWidth, kHeight, cb);
 
@@ -473,12 +517,24 @@ int RunOverlay(bool unregister) {
     auto lastPoll = clock::now() - std::chrono::seconds(1);
     float renderScale = kMinScale, wantedScale = kMinScale;
     auto wantedSince = clock::now();
-    bool running = true;
+    bool running = true, restart = false;
+    // OTS_FRAME_STATS=<file>: one line a second with the frames drawn and the time they took, at the rate of a
+    // window in use (steamvr-debug.ps1).
+    const wchar_t* statsPath = _wgetenv(L"OTS_FRAME_STATS");
+    FILE* stats = statsPath && *statsPath ? _wfopen(statsPath, L"w") : nullptr;
+    auto period = std::chrono::microseconds(16667); // until the next frame
     std::optional<ots::VrModelOverlays> modelOverlays; // destroyed before VR_Shutdown
     modelOverlays.emplace();
-    // One UI frame; returns whether anything is showing the UI (or the body model in VR). Also run from
+    // One UI frame. Also run from
     // the desktop window's timer while Windows' modal move / size loop has the message pump.
-    frame = [&]() -> bool {
+    double part[4] = {}, partWorst[4] = {}; // ms: reading SteamVR, updating the page, drawing it, showing it
+    frame = [&] {
+        auto mark = clock::now();
+        auto lap = [&](int i) {
+            const auto at = clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(at - mark).count();
+            part[i] += ms, partWorst[i] = std::max(partWorst[i], ms), mark = at;
+        };
         vr::VREvent_t ev;
         while (vr::VRSystem()->PollNextEvent(&ev, sizeof(ev)))
             if (ev.eventType == vr::VREvent_Quit) {
@@ -513,12 +569,13 @@ int RunOverlay(bool unregister) {
         const bool visible = vrVisible || deskVisible;
         const bool modelInVr = ui.ModelInVrWanted();
         driver.SetActive(visible);
-        driver.SetModelFast(modelInVr);
+        driver.SetModelFast(modelInVr || (visible && ui.ModelOnScreen()));
         const auto now = clock::now();
         if (visible || modelInVr || now - lastPoll > std::chrono::milliseconds(500)) {
             ots::PollVr(state);
             lastPoll = now;
         }
+        lap(0);
         // Render at the desktop window's pixel size, so its text is drawn at the size it is shown
         // rather than scaled; while the VR dashboard shows the UI too, at least kMinScale so it stays
         // sharp there. Applied once the size has settled, not on every frame of a drag. A minimised
@@ -537,13 +594,19 @@ int RunOverlay(bool unregister) {
         if (visible) {
             const ots::StateData snapshot = state.Snapshot();
             ui.Update(snapshot);
+            lap(1);
             gfx.Render(ui.Context());
+            lap(2);
             if (vrVisible) {
                 vr::Texture_t tex{gfx.Texture(), vr::TextureType_DirectX, vr::ColorSpace_Auto};
                 ov->SetOverlayTexture(main, &tex);
             }
             desktop.Present(gfx.Texture());
+            lap(3);
+            if (gfx.DeviceLost()) restart = true, running = false;
         }
+        // 60 fps while someone looks at it; 30 for a window left open behind a game, which needs the GPU more.
+        period = std::chrono::microseconds(vrVisible || modelInVr || desktop.InUse() || stats ? 16667 : deskVisible ? 33333 : 100000);
         ui.SaveDue();
         { // the body model around the user (debugging); hidden when off
             std::vector<ots::ModelPose> models;
@@ -559,19 +622,45 @@ int RunOverlay(bool unregister) {
             }
             modelOverlays->Update(models, rawToStanding, eye, modelInVr && haveEye);
         }
-        return visible || modelInVr;
     };
 
+    // Sleep() rounds up to the 15.6 ms system tick, which would halve the frame rate; this timer does not.
+    const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    auto nextFrame = clock::now();
+    auto statsStart = clock::now();
+    int statsFrames = 0;
+    double statsBusy = 0, statsWorst = 0;
     while (running) {
-        const auto frameStart = clock::now();
         if (haveDesktop) {
             desktop.SetVisible(ui.DesktopWindowWanted());
             if (!desktop.PumpMessages()) running = false;
         }
-        // ~30 fps while shown: plenty for a status UI and keeps the GPU for the game.
-        const bool visible = frame();
-        std::this_thread::sleep_until(frameStart + std::chrono::milliseconds(visible ? 33 : 100));
+        const auto frameStart = clock::now();
+        frame();
+        if (stats) {
+            const double ms = std::chrono::duration<double, std::milli>(clock::now() - frameStart).count();
+            const double span = std::chrono::duration<double>(clock::now() - statsStart).count();
+            ++statsFrames, statsBusy += ms, statsWorst = std::max(statsWorst, ms);
+            if (span >= 1) {
+                std::fprintf(stats, "%5.1f fps  %5.2f ms average  %5.2f ms worst ", statsFrames / span, statsBusy / statsFrames, statsWorst);
+                static constexpr const char* kPart[] = {"SteamVR", "page", "draw", "show"};
+                for (int i = 0; i < 4; ++i) std::fprintf(stats, "  %s %.2f / %.2f", kPart[i], part[i] / statsFrames, partWorst[i]), part[i] = partWorst[i] = 0;
+                std::fprintf(stats, "\n");
+                std::fflush(stats);
+                statsStart = clock::now(), statsFrames = 0, statsBusy = statsWorst = 0;
+            }
+        }
+        nextFrame = std::max(nextFrame + period, clock::now() - period); // a late frame does not cause a burst
+        const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(nextFrame - clock::now()).count() / 100;
+        if (wait > 0) {
+            LARGE_INTEGER due;
+            due.QuadPart = -wait;
+            if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE);
+            else std::this_thread::sleep_until(nextFrame);
+        }
     }
+    if (timer) CloseHandle(timer);
+    if (stats) std::fclose(stats);
 
     ui.SaveDue(true);
     desktop.Destroy();
@@ -581,6 +670,14 @@ int RunOverlay(bool unregister) {
     ui.Shutdown();
     gfx.Shutdown();
     vr::VR_Shutdown();
+    if (restart) { // a new process gets a new graphics device
+        if (instance) CloseHandle(instance);
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(exe, nullptr, nullptr, nullptr, FALSE, 0, nullptr, ExeDir().c_str(), &si, &pi)) CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+    }
     return 0;
 }
 

@@ -106,11 +106,18 @@ private:
 Gfx::Gfx() = default;
 Gfx::~Gfx() { Shutdown(); }
 
-bool Gfx::Init(int width, int height, const std::filesystem::path& baseDir) {
+bool Gfx::Init(int width, int height, const std::filesystem::path& baseDir, int adapterIndex) {
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2,
-                                 D3D11_SDK_VERSION, &device_, nullptr, &context_)))
-        return false;
+    IDXGIFactory1* factory = nullptr;
+    IDXGIAdapter1* adapter = nullptr;
+    if (adapterIndex >= 0 && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        if (FAILED(factory->EnumAdapters1(UINT(adapterIndex), &adapter))) adapter = nullptr;
+        factory->Release();
+    }
+    const HRESULT hr = D3D11CreateDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                         D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION, &device_, nullptr, &context_);
+    if (adapter) adapter->Release();
+    if (FAILED(hr)) return false;
     if (!CreateTarget(width, height)) return false;
 
     system_ = std::make_unique<RmlSystem>();
@@ -126,10 +133,6 @@ bool Gfx::Init(int width, int height, const std::filesystem::path& baseDir) {
 }
 
 bool Gfx::CreateTarget(int width, int height) {
-    if (rtv_) rtv_->Release(), rtv_ = nullptr;
-    if (texture_) texture_->Release(), texture_ = nullptr;
-    width_ = width;
-    height_ = height;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = UINT(width);
     td.Height = UINT(height);
@@ -139,7 +142,18 @@ bool Gfx::CreateTarget(int width, int height) {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    return SUCCEEDED(device_->CreateTexture2D(&td, nullptr, &texture_)) && SUCCEEDED(device_->CreateRenderTargetView(texture_, nullptr, &rtv_));
+    ID3D11Texture2D* texture = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &texture))) return false;
+    if (FAILED(device_->CreateRenderTargetView(texture, nullptr, &rtv))) {
+        texture->Release();
+        return false;
+    }
+    if (rtv_) rtv_->Release();
+    if (texture_) texture_->Release();
+    texture_ = texture, rtv_ = rtv;
+    width_ = width, height_ = height;
+    return true;
 }
 
 bool Gfx::Resize(int width, int height) {
