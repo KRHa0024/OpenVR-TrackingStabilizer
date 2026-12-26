@@ -36,7 +36,24 @@ function Wait-SteamVrClosed {
             'SteamVR is running. Close SteamVR, then press Enter (Q to cancel).'
         if ((Read-Host) -match '^[qQ]') { exit 1 }
     }
-    Get-Process -Name 'ots-overlay' -ErrorAction SilentlyContinue | Stop-Process -Force
+    $app = Get-Process -Name 'ots-overlay' -ErrorAction SilentlyContinue
+    if ($app) {
+        $app | Stop-Process -Force
+        $app | Wait-Process -Timeout 10 # its files stay locked until it is gone
+    }
+}
+
+# Deleting can fail for a moment after a program exits (antivirus, Explorer): try for a few seconds.
+function Remove-Folder([string]$dir) {
+    for ($i = 1; Test-Path -LiteralPath $dir; $i++) {
+        try { Remove-Item -LiteralPath $dir -Recurse -Force }
+        catch { if ($i -ge 10) { throw } else { Start-Sleep -Milliseconds 500 } }
+    }
+}
+
+function Invoke-VrPathReg($vr, [string]$verb) {
+    & $vr.VrPathReg $verb $DriverDir | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "vrpathreg $verb failed (exit code $LASTEXITCODE)." }
 }
 
 function Get-OpenVrPaths {
@@ -47,11 +64,9 @@ function Get-OpenVrPaths {
         exit 1
     }
     $p = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
-    [pscustomobject]@{
-        Runtime   = $p.runtime[0]
-        Config    = $p.config[0]
-        VrPathReg = Join-Path $p.runtime[0] 'bin\win64\vrpathreg.exe'
-    }
+    $reg = Join-Path $p.runtime[0] 'bin\win64\vrpathreg.exe'
+    if (-not (Test-Path -LiteralPath $reg)) { throw "vrpathreg.exe was not found: $reg" }
+    [pscustomobject]@{ Runtime = $p.runtime[0]; Config = $p.config[0]; VrPathReg = $reg }
 }
 
 # SteamVR's list of app manifests (config\appconfig.json). Drops every manifest of this app (old
@@ -61,6 +76,7 @@ function Set-AppManifest([string]$config, [string]$add) {
     $paths = @()
     if (Test-Path $file) {
         $json = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $json) { $json = [pscustomobject]@{} } # an empty file
         Copy-Item -LiteralPath $file "$file.bak" -Force
         foreach ($m in @($json.manifest_paths)) {
             if (-not $m) { continue }
@@ -75,10 +91,12 @@ function Set-AppManifest([string]$config, [string]$add) {
     [IO.File]::WriteAllText($file, ($json | ConvertTo-Json -Depth 10), $Utf8)
 }
 
+# Turned on by the first install only: an update keeps what the user chose in SteamVR's settings.
 function Set-AutoLaunch([string]$config, [bool]$on) {
     $dir = Join-Path $config 'vrappconfig'
     $file = Join-Path $dir "$AppKey.vrappconfig"
     if ($on) {
+        if (Test-Path $file) { return }
         New-Item -ItemType Directory -Force $dir | Out-Null
         [IO.File]::WriteAllText($file, "{`n   `"autolaunch`" : true,`n   `"last_launch_time`" : `"0`"`n}`n", $Utf8)
     } elseif (Test-Path $file) {
@@ -95,13 +113,13 @@ function Install-All {
     $vr = Get-OpenVrPaths
 
     Say 'ドライバをコピーしています…' 'Copying the driver…'
-    if (Test-Path $DriverDir) { Remove-Item -Recurse -Force $DriverDir }
+    Remove-Folder $DriverDir
     New-Item -ItemType Directory -Force (Split-Path $DriverDir) | Out-Null
     Copy-Item -Recurse (Join-Path $src 'driver\trackingstabilizer') $DriverDir
-    & $vr.VrPathReg adddriver $DriverDir | Out-Null
+    Invoke-VrPathReg $vr adddriver
 
     Say 'アプリをコピーしています…' 'Copying the app…'
-    if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
+    Remove-Folder $AppDir
     Copy-Item -Recurse (Join-Path $src 'app') $AppDir
     Set-AppManifest $vr.Config (Join-Path $AppDir 'manifest.vrmanifest')
     Set-AutoLaunch $vr.Config $true
@@ -121,11 +139,11 @@ function Install-All {
 function Uninstall-All {
     Wait-SteamVrClosed
     $vr = Get-OpenVrPaths
-    & $vr.VrPathReg removedriver $DriverDir | Out-Null
+    if (Test-Path $DriverDir) { Invoke-VrPathReg $vr removedriver }
     Set-AppManifest $vr.Config $null
     Set-AutoLaunch $vr.Config $false
     if (Test-Path $Shortcut) { Remove-Item $Shortcut }
-    foreach ($d in $DriverDir, $AppDir) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
+    foreach ($d in $DriverDir, $AppDir) { Remove-Folder $d }
     Say 'ドライバとアプリを削除しました。' 'The driver and the app have been removed.'
     Say '設定（overlay.json）とレコーディング（sessions）も削除しますか？ [y/N]' 'Also delete settings (overlay.json) and recordings (sessions)? [y/N]'
     if ((Read-Host) -match '^[yY]') {

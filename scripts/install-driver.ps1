@@ -26,6 +26,7 @@ if (-not (Test-Path $vrpathreg)) { throw "vrpathreg.exe not found at $vrpathreg"
 
 if ($Uninstall) {
     & $vrpathreg removedriver $installDir
+    if ($LASTEXITCODE -ne 0) { throw "vrpathreg removedriver failed (exit code $LASTEXITCODE)." }
     if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
     Write-Host "Uninstalled $installDir"
     return
@@ -39,5 +40,6 @@ if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
 Copy-Item -Recurse $package $installDir
 
 & $vrpathreg adddriver $installDir
+if ($LASTEXITCODE -ne 0) { throw "vrpathreg adddriver failed (exit code $LASTEXITCODE)." }
 Write-Host "Installed to $installDir"
 & $vrpathreg show | Select-String -SimpleMatch 'trackingstabilizer'
