@@ -1,0 +1,7 @@
+{
+	"alwaysActivate": true,
+	"name": "ots_test",
+	"directory": "",
+	"resourceOnly": false,
+	"hmd_presence": [ "*.*" ]
+}
