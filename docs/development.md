@@ -10,6 +10,7 @@
 | `common/` | ドライバとツールで共有する定数・記録フォーマット |
 | `tools/ots-overlay/` | SteamVR ダッシュボードとデスクトップのウィンドウに出す管理画面（RmlUi）。仕様は [docs/phase2.md](phase2.md) |
 | `tools/ots-cli/` | 制御パイプ経由で記録の開始/停止・マーカー・実験プロトコルを実行する CLI |
+| `tools/ots-testdriver/` | SteamVR での自動検証用。決まった動きと故障を再現する仮想デバイスのドライバと、結果を確かめる `ots-vrcheck`（配布物には入れない） |
 | `tools/analysis/` | `.otsrec` の読み込み・CSV 出力・グラフ化（Python） |
 | `tests/` | フィルタの単体テスト、ドライバの結合テスト、記録フォーマットの往復テスト |
 | `external/` | openvr SDK / MinHook / RmlUi / FreeType / lunasvg（git submodule） |
@@ -88,13 +89,36 @@ python tools\analysis\plot_session.py <session.otsrec>
 .\scripts\replay-all.ps1 -Set "probation=0.5"     # パラメータを変えて比較
 ```
 
-## 遮蔽中の腰の身体モデル補完
+## SteamVR での自動検証
 
-設定画面に、既定オフの「遮蔽中の腰を身体モデルで補完」を追加しています。
-腰トラッカーとHMDを明示指定し、正常時に学習した寸法と遮蔽中のpose回転から腰位置を推定します。
-正常時は実測を使い、入力の信頼度が足りない場合は位置保持へ戻ります。
-使い方・制限・オフライン比較は [docs/body-model.md](body-model.md) を参照してください。
+HMD なしで、ビルドしたドライバを本物の SteamVR（vrserver）に読み込ませて確かめる。普段の SteamVR は終了しておく。
 
-3点構成（HMDと両手）向けには、独立した「遮蔽中の手を肩に追従させる」トグルもあります（既定オフ）。
-最後の手位置を肩に対して保持し、腕の到達距離と推定時間で制限します。
-使い方・制限・検証結果は [docs/hand-model.md](hand-model.md) を参照してください。
+```powershell
+.\scripts\steamvr-debug.ps1             # 検証（約 45 秒）。すべて許容範囲なら終了コード 0
+.\scripts\steamvr-debug.ps1 -NoFilter   # 補正をオフにして、故障がそのまま出ることを見る
+.\scripts\steamvr-debug.ps1 -Window     # コンポジターと管理画面も起動し、Enter で終わる
+```
+
+仮想の HMD・コントローラー 2 台・トラッカー 3 台（腰、両足）・ベースステーション 2 台が、歩きながら
+26 秒周期でロスト、飛び去り、更新停止、ジャンプ、ずれていく故障を順に起こす（`tools/ots-testdriver/Scenario.h`）。
+`ots-vrcheck` がゲームと同じ方法で位置を読み、本当の位置と比べる。
+
+設定・ログ・ドライバの登録は `build/steamvr-debug/` に分けてあり、普段の SteamVR の設定は読み書きしない。
+終了時に止めるのは、このスクリプトが起動したプロセスだけ。
+
+| `build/steamvr-debug/` | 内容 |
+|---|---|
+| `positions.csv` | 周期内の時刻、デバイス、有効か、出力の位置、本当の位置 |
+| `driver-log.json` | 補正の状態遷移 |
+| `logs/` | SteamVR のログ |
+| `frames.txt` | `-Window` のときの管理画面のフレームレートと、処理ごとの時間（平均 / 最大、ms） |
+
+本物の Lighthouse の光学系や IMU は再現していないので、実機での確認の代わりにはならない。
+
+## 身体モデル
+
+ロスト中の手・腰・足の推定と、体から離れた値の補正。どれも既定はオフ。
+
+- 腰・足・離れた値: [docs/body-model.md](body-model.md)
+- 手: [docs/hand-model.md](hand-model.md)
+- IMU の回転: [docs/imu.md](imu.md)

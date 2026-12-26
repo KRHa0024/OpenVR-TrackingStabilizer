@@ -53,7 +53,7 @@ lighthouse ──TrackedDevicePoseUpdated──▶ [フック] ──▶ Trackin
 | 遷移 | 条件 |
 |---|---|
 | `TRACKING → SUSPECT` | 直近 `suspectWindowMs` に 1ms 未満の更新間隔が 0 個（早期検出が有効なとき） |
-| `TRACKING / SUSPECT → HOLD` | `result != Running_OK` または `poseIsValid=false`、または入力が `streamTimeoutMs` 以上止まった |
+| `TRACKING / SUSPECT → HOLD` | `result != Running_OK` または `poseIsValid=false`、または入力が 0.1 秒（`resetGap`）以上止まった。体に付けたデバイスでは、体から離れた値を受け取ったときも（[body-model.md](body-model.md)、既定オフ） |
 | `SUSPECT → BLEND` | `result` が OK のまま、1ms 未満の間隔が再び現れた（誤検出だった） |
 | `HOLD → PROBATION` | `result == Running_OK` かつ `poseIsValid=true` の入力が来た |
 | `PROBATION → HOLD` | 保留期間中に再び OK でない入力が来た（悪いブートストラップ） |
@@ -261,7 +261,7 @@ lighthouse ──TrackedDevicePoseUpdated──▶ [フック] ──▶ Trackin
 
 ### 改良: リセットを伴わない短いロストの保留期間（`shortProbationMs`）
 
-- ロスト中に Lighthouse がリセットした（無効なポーズを送った、またはポーズの送信が `streamTimeoutMs` 以上止まった）かどうかを記録し、
+- ロスト中に Lighthouse がリセットした（無効なポーズを送った、またはポーズの送信が 0.1 秒（`resetGap`）以上止まった）かどうかを記録し、
   リセットがなければ保留期間を `shortProbationMs` にする。リセット後の再開は従来どおり `probationMs`（400ms）。
 - 単体テストを 2 件追加（短いロスト → 短い保留、リセットあり → 長い保留）。
 
